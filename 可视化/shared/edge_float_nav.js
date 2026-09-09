@@ -12,6 +12,7 @@
         { id: "model-validity", file: "../%E6%A8%A1%E5%9E%8B%E6%9C%89%E6%95%88%E6%80%A7/index.html", label: "\u4e2a\u80a1\u98ce\u683c\u6a21\u578b\u6709\u6548\u6027" },
         { id: "sector-rotation", file: "../%E6%9D%BF%E5%9D%97%E8%BD%AE%E5%8A%A8/index.html", label: "\u677f\u5757\u8f6e\u52a8" },
         { id: "market-research", file: "../%E5%B8%82%E5%9C%BA%E7%A0%94%E7%A9%B6/index.html", label: "\u5e02\u573a\u7814\u7a76" },
+        { id: "knowledge-graph", file: "../%E7%9F%A5%E8%AF%86%E5%9B%BE%E8%B0%B1/index.html", label: "\u77e5\u8bc6\u56fe\u8c31" },
     ];
 
     const PARAM_KEYS = ["api", "api_base", "code"];

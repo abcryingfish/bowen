@@ -48,4 +48,14 @@ for (const parts of hudPages) {
     assert.match(initSource, /PAGE_VIEW\s*=|initEdgeFloatHud\s*\(\s*\{\s*pageId:/, `${label} 缺少 HUD 页面标识`);
 }
 
+const sentimentHtml = fs.readFileSync(path.join(root, "可视化", "舆情面", "index.html"), "utf8");
+const sentimentScript = fs.readFileSync(path.join(root, "可视化", "舆情面", "board_sentiment.js"), "utf8");
+assert.match(sentimentHtml, /id=["']code-input["']/);
+assert.match(sentimentHtml, /class=["'][^"']*sentiment-market-pane[^"']*["']/);
+assert.match(sentimentHtml, /class=["'][^"']*sentiment-right-panel-body[^"']*["']/);
+assert.match(sentimentHtml, /id=["']chart-container["']/);
+assert.match(sentimentScript, /\/api\/market\/bars/);
+assert.match(sentimentScript, /interval:\s*["']1day["']/);
+assert.match(sentimentScript, /createSeriesMarkers/);
+
 console.log("悬浮球导航兜底契约通过");

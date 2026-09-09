@@ -44,6 +44,18 @@ STEPS = [
     ("08_merge_signal_daily", [PYTHON, ROOT / "工具" / "增量信号保存.py"]),
     ("09_morph_candlestick_signal", [PYTHON, ROOT / "工具" / "形态蜡烛信号生成.py"]),
     ("10_merge_morph_signal", [PYTHON, ROOT / "工具" / "形态面增量信号保存.py"]),
+    (
+        "11_ths_sector_constituents",
+        [PYTHON, ROOT / "工具" / "获得同花顺板块和成分股.py"],
+    ),
+    (
+        "12_neo4j_sync_sector_constituents",
+        [
+            PYTHON,
+            ROOT / "neo4j_local" / "sync_sector_constituents.py",
+            "--apply",
+        ],
+    ),
 ]
 
 

@@ -9,14 +9,15 @@
     <meta charset="UTF-8">
 
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="data:,">
 
     <title>舆情面 - 博闻投资看板</title>
 
     <link rel="stylesheet" href="../shared/chart_board.css">
 
-    <link rel="stylesheet" href="../shared/edge_float.css">
+    <link rel="stylesheet" href="../shared/edge_float.css?v=20260905-2">
 
-    <link rel="stylesheet" href="sentiment.css">
+    <link rel="stylesheet" href="sentiment.css?v=20260906-tv-chart">
 
 </head>
 
@@ -96,19 +97,43 @@
 
                         </label>
 
+                        <label class="field" for="adjust-mode-select">
+                            复权:
+                            <select id="adjust-mode-select" class="field" style="border: 0; padding: 0 0 4px; min-height: auto; background: transparent;">
+                                <option value="forward_ratio">等比前复权</option>
+                                <option value="forward_ordinary">普通前复权</option>
+                                <option value="backward_ratio">等比后复权</option>
+                                <option value="backward_ordinary">普通后复权</option>
+                                <option value="none">不复权</option>
+                            </select>
+                        </label>
+
                         <span id="auto-refresh-label" class="field status-ok">自动刷新: 开启（30秒）</span>
 
                         <button id="btn-add-watch-current" class="field btn" type="button">加入自选股</button>
 
                     </div>
 
-                    <div id="sentiment-content" class="sentiment-content">
-                        <div class="sentiment-maintenance" role="status">维护中</div>
-                    </div>
-
-                    <div class="sentiment-chart-stub" aria-hidden="true">
-
-                        <div id="chart-container"></div>
+                    <div id="sentiment-event-workspace" class="sentiment-event-workspace">
+                        <section class="sentiment-market-pane" aria-label="日线行情与事件标记">
+                            <div class="sentiment-market-head">
+                                <div>
+                                    <h2 id="sentiment-chart-title">-- 日 K</h2>
+                                    <strong id="sentiment-hover-change" class="sentiment-hover-change">涨跌幅 --</strong>
+                                    <p id="sentiment-data-status">正在读取本地日线</p>
+                                </div>
+                                <div class="sentiment-event-legend" aria-label="图表标记">
+                                    <span><i class="up"></i>上涨阶段</span>
+                                    <span><i class="down"></i>下跌阶段</span>
+                                    <span><i class="claim"></i>事件/主张</span>
+                                </div>
+                            </div>
+                            <div id="chart-container" aria-label="日 K 与事件图"></div>
+                            <div id="peak-valley-tooltip" class="peak-valley-tooltip" hidden></div>
+                            <div id="sentiment-chart-boundary-left" class="sentiment-chart-boundary left" hidden>已到最早数据</div>
+                            <div id="sentiment-chart-boundary-right" class="sentiment-chart-boundary right" hidden>已到最新数据</div>
+                            <div id="sentiment-chart-empty" class="sentiment-chart-empty" hidden>该股票暂无本地日线数据</div>
+                        </section>
 
                     </div>
 
@@ -142,7 +167,14 @@
 
             <aside id="right-panel" class="side-panel">
 
-                <div id="right-panel-body" class="right-panel-body"></div>
+                <div id="right-panel-body" class="right-panel-body sentiment-right-panel-body" aria-label="事件与证据">
+                    <div class="sentiment-insight-tabs" role="tablist">
+                        <button class="sentiment-insight-tab active" data-tab="timeline" type="button">时间线</button>
+                        <button class="sentiment-insight-tab" data-tab="evidence" type="button">证据</button>
+                    </div>
+                    <div id="sentiment-timeline-list" class="sentiment-timeline-list"></div>
+                    <div id="sentiment-evidence-list" class="sentiment-evidence-list" hidden></div>
+                </div>
 
                 <div id="right-panel-model-overlay" class="right-panel-model-overlay" aria-hidden="true">
 
@@ -184,15 +216,17 @@
 
     <script defer src="../shared/backtest_run_context.js"></script>
 
-    <script defer src="../shared/edge_float_nav.js"></script>
+    <script defer src="../shared/edge_float_nav.js?v=20260905-2"></script>
 
     <script defer src="../shared/edge_float_mangekyo_canvas.js"></script>
 
     <script defer src="../shared/edge_float_hud.js"></script>
 
+    <script defer src="../shared/lightweight-charts.standalone.production.js"></script>
+
     <script defer src="../shared/chart_board_info_core.js"></script>
 
-    <script defer src="./board_sentiment.js"></script>
+    <script defer src="./board_sentiment.js?v=20260908-parquet-evidence-history"></script>
 
     <script defer src="../shared/chart_board_boot.js"></script>
 

@@ -140,6 +140,9 @@ def build_rows(staging: Path) -> tuple[dict[str, Any], list[dict[str, Any]], lis
     snapshot_date = _snapshot_date(snapshot_id, str(metrics["analysis_date"]))
 
     sector: dict[str, Any] = {
+        # graph_id is the stable knowledge-graph identity used by the rules/UI.
+        # The THS code remains a business/source identifier in sector_id/entity_id.
+        "graph_id": "sector:ths:gold_concept",
         "entity_id": sector_code,
         "sector_id": sector_code,
         "canonical_name": str(metrics["sector_name"]),
@@ -220,6 +223,7 @@ def build_rows(staging: Path) -> tuple[dict[str, Any], list[dict[str, Any]], lis
             {
                 "stock_entity_id": stock["entity_id"],
                 "sector_entity_id": sector_code,
+                "sector_graph_id": sector["graph_id"],
                 "snapshot_id": snapshot_id,
                 # This is deliberately a point-in-time snapshot interval, not a
                 # claim that the stock entered the sector on this date.
@@ -241,6 +245,7 @@ def build_rows(staging: Path) -> tuple[dict[str, Any], list[dict[str, Any]], lis
                 {
                     "observation_id": f"{sector_code}|{observed_key}",
                     "sector_entity_id": sector_code,
+                    "sector_graph_id": sector["graph_id"],
                     "observed_at": observed,
                     "close": _clean_value(row.get("close")),
                     "value": _clean_value(row.get("value")),
@@ -266,6 +271,7 @@ def build_rows(staging: Path) -> tuple[dict[str, Any], list[dict[str, Any]], lis
                 {
                     "move_id": f"{sector_code}|{direction}|{window_days}|{rank}|{start}|{end}",
                     "sector_entity_id": sector_code,
+                    "sector_graph_id": sector["graph_id"],
                     "direction": direction,
                     "window_days": window_days,
                     "start_time": start,
@@ -289,7 +295,7 @@ CONSTRAINTS = [
 
 UPSERT_SECTOR = """
 UNWIND $rows AS row
-MERGE (s:Sector {entity_id: row.entity_id})
+MERGE (s:Sector {graph_id: row.graph_id})
 SET s += row
 """
 
@@ -302,14 +308,14 @@ SET s += row
 UPSERT_MEMBERSHIPS = """
 UNWIND $rows AS row
 MATCH (stock:Stock {entity_id: row.stock_entity_id})
-MATCH (sector:Sector {entity_id: row.sector_entity_id})
+MATCH (sector:Sector {graph_id: row.sector_graph_id})
 MERGE (stock)-[r:MEMBER_OF {snapshot_id: row.snapshot_id}]->(sector)
 SET r += row
 """
 
 UPSERT_OBSERVATIONS = """
 UNWIND $rows AS row
-MATCH (sector:Sector {entity_id: row.sector_entity_id})
+MATCH (sector:Sector {graph_id: row.sector_graph_id})
 MERGE (observation:MarketObservation {observation_id: row.observation_id})
 SET observation += row
 MERGE (sector)-[:HAS_MARKET_OBSERVATION]->(observation)
@@ -317,7 +323,7 @@ MERGE (sector)-[:HAS_MARKET_OBSERVATION]->(observation)
 
 UPSERT_MOVES = """
 UNWIND $rows AS row
-MATCH (sector:Sector {entity_id: row.sector_entity_id})
+MATCH (sector:Sector {graph_id: row.sector_graph_id})
 MERGE (move:MoveWindow {move_id: row.move_id})
 SET move += row
 MERGE (sector)-[:HAS_MOVE_WINDOW]->(move)

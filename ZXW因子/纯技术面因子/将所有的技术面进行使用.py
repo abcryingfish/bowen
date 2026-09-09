@@ -955,6 +955,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="即使 AMA 因子已是最新，也从完整历史建立一次耐久状态快照",
     )
+    parser.add_argument(
+        "--read-only-state-cache",
+        action="store_true",
+        help="允许读取状态但不提交 latest；历史或子集修复必须启用",
+    )
     return parser.parse_args(argv)
 
 
@@ -978,6 +983,9 @@ def run(args: argparse.Namespace) -> None:
     selected_indicators = _parse_tokens(args.selected_indicators, upper=True)
     target_factors = set(_parse_tokens(args.target_factors))
     bootstrap_ama_state = bool(getattr(args, "bootstrap_ama_state", False))
+    read_only_state_cache = bool(getattr(args, "read_only_state_cache", False))
+    if bootstrap_ama_state and read_only_state_cache:
+        raise ValueError("bootstrap-ama-state 不能与 read-only-state-cache 同时使用")
 
     cache_path = output_base / "_meta" / "pure_technical_factor_catalog_cache.json"
     catalog = get_factor_catalog(cache_path=cache_path)
@@ -1051,6 +1059,10 @@ def run(args: argparse.Namespace) -> None:
             for factor_id in lookback_config.get("full_history_factor_keys", [])
         }
         for row_index, row in plan.iterrows():
+            # 已经覆盖修复终点且代码覆盖完整的因子不再强制重算。
+            # 这使得中断后重跑可以真正按缺口增量恢复。
+            if str(row.get("status", "")).strip().lower() == "up_to_date":
+                continue
             factor_id = str(row["factor_id"])
             lookback_days = int(factor_lookbacks.get(factor_id, 0) or 0)
             compute_start = (
@@ -1215,12 +1227,16 @@ def run(args: argparse.Namespace) -> None:
                     )
                 )
             if indicator == "AMA":
-                try:
-                    committed_path = commit_ama_state_cache(ama_state_path)
-                    print(f"AMA 状态快照已提交: {committed_path}")
-                except Exception:
+                if read_only_state_cache:
                     discard_pending_ama_states(ama_state_path)
-                    raise
+                    print("AMA 状态只读模式：已丢弃本批 pending，未改写 latest。")
+                else:
+                    try:
+                        committed_path = commit_ama_state_cache(ama_state_path)
+                        print(f"AMA 状态快照已提交: {committed_path}")
+                    except Exception:
+                        discard_pending_ama_states(ama_state_path)
+                        raise
             del output, O, H, L, C, V, valid_bar
             gc.collect()
 

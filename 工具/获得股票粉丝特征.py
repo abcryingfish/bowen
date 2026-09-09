@@ -150,7 +150,8 @@ def filter_completed_stocks(stocks: list[Stock], output_dir: Path, target_date: 
         existing = pl.read_parquet(str(merged_path), columns=["htsc_code", "time"])
         completed_sets.append(
             set(
-                existing.filter(pl.col("time").cast(pl.Date) >= target_date)
+                # 未来日期不能证明目标交易日已补齐；历史缺口修复必须严格命中目标日。
+                existing.filter(pl.col("time").cast(pl.Date) == target_date)
                 .get_column("htsc_code")
                 .unique()
                 .to_list()
@@ -464,6 +465,21 @@ def main() -> int:
                         normalized = normalize_records(stock, records, trend_records, datetime.now())
                         daily_records = [record for record in normalized if record["time"].date() == target_date and record["history_rank"] is not None]
                         if not daily_records:
+                            # 新股在目标日尚未上市时，接口只会返回更晚日期；这不是抓取失败，
+                            # 不能用虚假值填充，也不应阻断其余股票的历史补缺。
+                            parsed_dates = [record["time"].date() for record in normalized]
+                            if parsed_dates and min(parsed_dates) > target_date:
+                                failures.pop(stock.htsc_code, None)
+                                LOGGER.info(
+                                    "[%s %d/%d] %s 目标日前无记录，最早记录=%s，正常跳过",
+                                    round_label.strip(),
+                                    completed_count,
+                                    len(round_stocks),
+                                    stock.htsc_code,
+                                    min(parsed_dates),
+                                )
+                                submit_next()
+                                continue
                             raise RuntimeError(f"接口未返回当天数据 {target_date.isoformat()}")
                         batch.extend(daily_records)
                         failures.pop(stock.htsc_code, None)

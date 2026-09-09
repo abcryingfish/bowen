@@ -145,6 +145,7 @@ TEMP_TODAY_MARKET_CACHE_PATH = os.environ.get("TEMP_TODAY_MARKET_CACHE_PATH", ""
 
 # 目录 JSON 常用中文名与宽表可能出现的英文列名（与 ZXW因子/MACD因子.py factor_name_map 对齐）
 _FACTOR_DISPLAY_TO_INTERNAL: dict[str, tuple[str, ...]] = {
+    "V2信号波峰波谷": ("v2_signal_peak_valley",),
     "MAC总": ("mac_total",),
     "DIF": ("dif",),
     "DEA": ("dea",),
@@ -573,6 +574,14 @@ def is_ths_level1_code(code: str) -> bool:
     )
 
 
+def normalize_index_market_code(code: Any) -> str:
+    """统一指数/同花顺板块行情代码；板块六位数字默认对应 .THS。"""
+    parsed = str(code or "").strip().upper()
+    if len(parsed) == 6 and parsed.isdigit() and parsed.startswith(("881", "882", "885", "886")):
+        return f"{parsed}.THS"
+    return parsed
+
+
 def _refresh_index_market_code_cache() -> set[str]:
     """合并默认指数与 index_data_daily 分区中已落盘的 htsc_code。"""
     global _index_market_code_cache
@@ -757,6 +766,56 @@ def list_stock_sector_memberships(stock_code: Any, force_refresh: bool = False) 
     }
 
 
+def list_sector_catalog(force_refresh: bool = False) -> dict[str, Any]:
+    """返回最新 eligible 快照中全部同花顺板块目录，含 code/name/level/constituent_count。
+
+    来源：constituent_snapshots_eligible 最新 analysis_date。
+    结果按 sector_code 排序。
+    """
+    path = _latest_sector_constituent_snapshot_path()
+    if path is None:
+        raise MarketDataNotFoundError(f"板块成分快照不存在: {SECTOR_CONSTITUENT_BASE_PATH}")
+
+    conn = duckdb.connect(database=":memory:")
+    try:
+        rows = conn.execute(
+            """
+            SELECT
+                UPPER(TRIM(CAST(sector_code AS VARCHAR))) AS sector_code,
+                COALESCE(CAST(sector_name AS VARCHAR), '') AS sector_name,
+                COALESCE(CAST(软件级别 AS VARCHAR), '') AS sector_level,
+                count(DISTINCT stock_code) AS constituent_count
+            FROM read_parquet(?)
+            WHERE COALESCE(TRY_CAST(eligible AS BOOLEAN), TRUE)
+              AND sector_code IS NOT NULL
+            GROUP BY sector_code, sector_name, 软件级别
+            ORDER BY sector_code
+            """,
+            [str(path)],
+        ).fetchall()
+    finally:
+        conn.close()
+
+    items = [
+        {
+            "code": str(r[0]),
+            "name": str(r[1]),
+            "level": str(r[2]),
+            "constituent_count": int(r[3]),
+        }
+        for r in rows
+    ]
+    return {
+        "items": items,
+        "meta": {
+            "count": len(items),
+            "snapshot_date": path.parent.name.removeprefix("analysis_date="),
+            "snapshot_path": str(path),
+            "server_time": int(time.time()),
+        },
+    }
+
+
 def list_sector_constituents(sector_code: Any) -> dict[str, Any]:
     """返回最新 eligible 快照中指定同花顺板块的全部成分股。"""
     normalized_code = str(sector_code or "").strip().upper()
@@ -868,7 +927,7 @@ def query_index_market_bars(
 ) -> dict[str, Any]:
     """查询指数日频 K 线（固定走 index_data_daily，供组合结果页叠加）。"""
     return query_market_bars(
-        code=code,
+        code=normalize_index_market_code(code),
         interval="1day",
         from_ts=from_ts,
         to_ts=to_ts,
@@ -4834,3 +4893,115 @@ def save_watchlist_state(payload: Any) -> dict[str, Any]:
             "server_time": int(time.time()),
         },
     }
+
+
+# ---------------------------------------------------------------------------
+# 波峰波谷事件关联数据读取
+# ---------------------------------------------------------------------------
+PEAK_VALLEY_EVENTS_BASE = r"D:\database\peak_valley_events"
+
+
+def query_peak_valley_events(
+    code: str,
+    from_ts: Optional[int] = None,
+    to_ts: Optional[int] = None,
+) -> dict[str, Any]:
+    """读取指定股票的波峰波谷事件关联描述。
+
+    返回格式: {"events": [{"signal_date": str, "signal_type": "peak"|"valley", ...}]}
+    """
+    if not os.path.exists(PEAK_VALLEY_EVENTS_BASE):
+        return {"events": []}
+
+    partitions = _list_peak_valley_event_partitions(from_ts, to_ts)
+    if not partitions:
+        return {"events": []}
+
+    conn = duckdb.connect(database=":memory:")
+    try:
+        placeholders = ",".join("?" for _ in partitions)
+        sql = f"""
+        SELECT htsc_code, signal_date, signal_type, event_category, key_driver,
+               description, direction, magnitude,
+               source_url_1, source_title_1, source_url_2, source_title_2,
+               evidence_level
+        FROM read_parquet([{placeholders}], hive_partitioning=true, union_by_name=true)
+        WHERE htsc_code = ?
+        ORDER BY signal_date
+        """
+        rows = conn.execute(sql, [*partitions, code]).fetchall()
+    except duckdb.Error:
+        rows = []
+    finally:
+        conn.close()
+
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        event = {
+            "htsc_code": row[0],
+            "signal_date": str(row[1])[:10] if row[1] is not None else "",
+            "signal_type": row[2] or "",
+            "event_category": row[3] or "",
+            "key_driver": row[4] or "",
+            "description": row[5] or "",
+            "direction": row[6] or "",
+            "magnitude": row[7] or "",
+            "source_url_1": row[8] or "",
+            "source_title_1": row[9] or "",
+            "source_url_2": row[10] or "",
+            "source_title_2": row[11] or "",
+            "evidence_level": row[12] or "",
+        }
+        events.append(event)
+
+    return {"events": events}
+
+
+def _list_peak_valley_event_partitions(
+    from_ts: Optional[int] = None,
+    to_ts: Optional[int] = None,
+) -> list[str]:
+    """列出峰值谷底事件存储中匹配时间范围的分区 parquet 路径。"""
+    partitions: list[str] = []
+    if not os.path.exists(PEAK_VALLEY_EVENTS_BASE):
+        return partitions
+
+    from_dt = datetime.fromtimestamp(from_ts, tz=timezone.utc) if from_ts else None
+    to_dt = datetime.fromtimestamp(to_ts, tz=timezone.utc) if to_ts else None
+
+    for root, dirs, files in os.walk(PEAK_VALLEY_EVENTS_BASE):
+        for fname in files:
+            if fname == "merged.parquet":
+                full = os.path.join(root, fname)
+                if from_dt is None and to_dt is None:
+                    partitions.append(full)
+                    continue
+                # 解析 year/month 分区
+                parts = root.replace("\\", "/").split("/")
+                year_val = None
+                month_val = None
+                for part in parts:
+                    if part.startswith("year="):
+                        try:
+                            year_val = int(part[5:])
+                        except ValueError:
+                            pass
+                    if part.startswith("month="):
+                        try:
+                            month_val = int(part[6:])
+                        except ValueError:
+                            pass
+                if year_val is None:
+                    continue
+                month_val = month_val or 1
+                try:
+                    partition_dt = datetime(year_val, month_val, 1, tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+                if from_dt and partition_dt < from_dt.replace(day=1):
+                    continue
+                if to_dt and partition_dt > to_dt.replace(day=1):
+                    continue
+                partitions.append(full)
+    partitions.sort()
+    return partitions

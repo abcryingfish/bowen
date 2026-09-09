@@ -11,8 +11,6 @@ body.page-sentiment .code-input-wrap .suggestions {
     z-index: 300;
 }
 
-body.page-sentiment .sentiment-chart-stub,
-body.page-sentiment #chart-container,
 body.page-sentiment #splitter-signal,
 body.page-sentiment #signal-chart-wrap,
 body.page-sentiment #splitter-center-v,
@@ -27,7 +25,6 @@ body.page-sentiment #center-bottom-panel {
     margin: 0 !important;
 }
 
-body.page-sentiment .sentiment-toolbar label[for="interval-select"],
 body.page-sentiment .sentiment-toolbar #auto-refresh-label {
     display: none !important;
 }
@@ -41,7 +38,302 @@ body.page-sentiment #center-column .chart-wrap {
 }
 
 body.page-sentiment .chart-toolbar.sentiment-toolbar {
+    position: relative;
+    inset: auto;
+    z-index: 20;
+    display: flex !important;
+    flex: 0 0 auto;
+    max-width: none;
+    min-height: 52px;
+    padding: 10px;
+    border-bottom: 1px solid var(--line, #2b2b43);
+    background: #131722;
+}
+
+body.page-sentiment .sentiment-event-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
+body.page-sentiment .sentiment-market-pane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-right: 1px solid var(--line, #2b2b43);
+    background: #131722;
+}
+
+body.page-sentiment .sentiment-market-head {
+    position: absolute;
+    top: 0;
+    right: 64px;
+    left: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 42px;
+    padding: 6px 12px;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(19, 23, 34, .96), rgba(19, 23, 34, .72) 72%, transparent);
+}
+
+body.page-sentiment .sentiment-market-head h2,
+body.page-sentiment .sentiment-market-head p {
+    margin: 0;
+}
+
+body.page-sentiment .sentiment-hover-change {
+    display: inline-block;
+    margin-top: 2px;
+    color: #8b97a5;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+
+body.page-sentiment .sentiment-hover-change.positive { color: #ef5350; }
+body.page-sentiment .sentiment-hover-change.negative { color: #26a269; }
+
+body.page-sentiment .sentiment-market-head h2 {
+    overflow: hidden;
+    color: #e5e7eb;
+    font-size: 14px;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+body.page-sentiment .sentiment-market-head p {
+    margin-top: 2px;
+    overflow: hidden;
+    color: #8b97a5;
+    font-size: 10px;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+body.page-sentiment .sentiment-event-legend {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #8b97a5;
+    font-size: 10px;
+    white-space: nowrap;
+}
+
+body.page-sentiment .sentiment-event-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+body.page-sentiment .sentiment-event-legend i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6b7280;
+}
+
+body.page-sentiment .sentiment-event-legend .up { background: #e05252; }
+body.page-sentiment .sentiment-event-legend .down { background: #26a269; }
+body.page-sentiment .sentiment-event-legend .claim { border-radius: 1px; background: #dca83d; transform: rotate(45deg); }
+
+body.page-sentiment #chart-container {
+    display: block !important;
+    flex: 1 1 auto;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    border: 0;
+    overflow: hidden;
+}
+
+body.page-sentiment .sentiment-chart-boundary {
+    position: absolute;
+    top: 50%;
+    z-index: 5;
+    padding: 4px 7px;
+    border: 1px solid rgba(139, 151, 165, .45);
+    background: rgba(19, 23, 34, .86);
+    color: #aab4c0;
+    font-size: 10px;
+    line-height: 1.2;
+    pointer-events: none;
+    transform: translateY(-50%);
+}
+
+body.page-sentiment .sentiment-chart-boundary.left { left: 8px; }
+body.page-sentiment .sentiment-chart-boundary.right { right: 72px; }
+
+body.page-sentiment .sentiment-chart-empty {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    display: grid;
+    place-items: center;
+    background: #131722;
+    color: #8b97a5;
+    font-size: 12px;
+}
+
+body.page-sentiment .sentiment-chart-empty[hidden] {
     display: none !important;
+}
+
+body.page-sentiment .insight-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #171b26;
+}
+
+body.page-sentiment .sentiment-right-panel-body {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    overflow: hidden;
+    background: #171b26;
+}
+
+body.page-sentiment .sentiment-insight-tabs {
+    display: flex;
+    flex: 0 0 40px;
+    border-bottom: 1px solid var(--line, #2b2b43);
+}
+
+body.page-sentiment .sentiment-insight-tab {
+    flex: 1;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: #8b97a5;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+body.page-sentiment .sentiment-insight-tab.active {
+    border-bottom-color: #6b9cff;
+    color: #e5e7eb;
+}
+
+body.page-sentiment .sentiment-timeline-list,
+body.page-sentiment .sentiment-evidence-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding: 8px 12px 20px;
+}
+
+body.page-sentiment .sentiment-timeline-item {
+    position: relative;
+    padding: 10px 6px 11px 20px;
+    border-bottom: 1px solid #292e3a;
+    cursor: pointer;
+}
+
+body.page-sentiment .sentiment-timeline-item::before {
+    content: "•";
+    position: absolute;
+    top: 7px;
+    left: 0;
+    color: #6b9cff;
+    font-size: 20px;
+}
+
+body.page-sentiment .sentiment-timeline-item.up::before { content: "↑"; color: #e05252; }
+body.page-sentiment .sentiment-timeline-item.down::before { content: "↓"; color: #26a269; }
+body.page-sentiment .sentiment-timeline-item.claim::before { content: "◆"; top: 11px; color: #dca83d; font-size: 10px; }
+body.page-sentiment .sentiment-timeline-item.selected { background: rgba(107, 156, 255, .08); }
+
+body.page-sentiment .sentiment-timeline-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    color: #747f90;
+    font-size: 10px;
+}
+
+body.page-sentiment .sentiment-timeline-item h3,
+body.page-sentiment .sentiment-evidence-card h3 {
+    margin: 5px 0;
+    color: #dce3ec;
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+body.page-sentiment .sentiment-timeline-item p,
+body.page-sentiment .sentiment-evidence-card p {
+    margin: 0;
+    color: #9ca6b5;
+    font-size: 11px;
+    line-height: 1.55;
+}
+
+body.page-sentiment .sentiment-evidence-card {
+    margin-bottom: 8px;
+    padding: 10px;
+    border: 1px solid #303643;
+    border-radius: 5px;
+    background: #1c212d;
+}
+
+body.page-sentiment .sentiment-evidence-card a { color: #79b5e8; word-break: break-all; }
+body.page-sentiment .sentiment-empty-note { padding: 36px 8px; color: #747f90; font-size: 12px; text-align: center; }
+
+@media (max-width: 1100px) {
+    body.page-sentiment .sentiment-event-legend { display: none; }
+}
+
+@media (max-width: 760px) {
+    body.page-sentiment #page-header {
+        display: block;
+        min-width: 0;
+    }
+
+    body.page-sentiment #header-tabs-container,
+    body.page-sentiment #page-clock {
+        display: none !important;
+    }
+
+    body.page-sentiment .page-header-title {
+        width: 100%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    body.page-sentiment #main-layout {
+        display: block;
+        min-width: 0;
+    }
+
+    body.page-sentiment #left-panel,
+    body.page-sentiment #right-panel,
+    body.page-sentiment #splitter-left,
+    body.page-sentiment #splitter-right {
+        display: none !important;
+    }
+
+    body.page-sentiment #center-column,
+    body.page-sentiment #center-column .chart-wrap {
+        width: 100%;
+        min-width: 0;
+    }
+
+    body.page-sentiment .sentiment-event-workspace { display: flex; flex-direction: column; overflow: auto; }
+    body.page-sentiment .sentiment-market-pane { flex: 0 0 420px; border-right: 0; border-bottom: 1px solid var(--line, #2b2b43); }
+    body.page-sentiment .chart-toolbar.sentiment-toolbar { padding-right: 64px; }
 }
 
 body.page-sentiment .sentiment-content {
@@ -375,4 +667,76 @@ body.page-sentiment .sentiment-alert {
 
 body.page-sentiment .sentiment-alert:last-child {
     margin-bottom: 0;
+}
+
+/* 波峰波谷事件浮窗 */
+body.page-sentiment .peak-valley-tooltip {
+    position: fixed;
+    z-index: 9999;
+    display: none !important;
+    display: none;
+    max-width: 360px;
+    padding: 12px 14px;
+    border-radius: 8px;
+    border: 1px solid rgba(60, 130, 210, 0.45);
+    background: linear-gradient(180deg, rgba(12, 28, 55, 0.95) 0%, rgba(6, 16, 36, 0.97) 100%);
+    box-shadow: 0 8px 32px rgba(2, 8, 22, 0.65), 0 0 18px rgba(30, 80, 160, 0.18);
+    color: #d1d4dc;
+    font-size: 12px;
+    line-height: 1.55;
+    pointer-events: none;
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+body.page-sentiment .peak-valley-tooltip.visible {
+    display: block !important;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 13px;
+    font-weight: 600;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-badge {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-badge.peak {
+    background: rgba(224, 82, 82, 0.2);
+    color: #ef5350;
+    border: 1px solid rgba(239, 83, 80, 0.35);
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-badge.valley {
+    background: rgba(38, 162, 105, 0.2);
+    color: #26a269;
+    border: 1px solid rgba(38, 162, 105, 0.35);
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-driver {
+    color: #ffb74d;
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-desc {
+    color: #9ca3af;
+    font-size: 11px;
+    margin-bottom: 6px;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 10px;
+    color: #6b7280;
+}
+body.page-sentiment .peak-valley-tooltip .pv-tooltip-meta span {
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.06);
 }

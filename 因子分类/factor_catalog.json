@@ -875,6 +875,16 @@
       ]
     },
     {
+      "group_id": "v2_peak_valley_signal_class",
+      "group_name": "V2波峰波谷因子",
+      "core_factors": [
+        "V2信号波峰波谷"
+      ],
+      "children": [
+        "V2信号波峰波谷"
+      ]
+    },
+    {
       "group_id": "peak_valley_lookback_class",
       "group_name": "波峰波谷事后连续标注（label专用，有未来数据）",
       "core_factors": [
@@ -920,6 +930,7 @@
     "放量下跌",
     "价格下穿MA20",
     "120日动量",
+    "V2信号波峰波谷",
     "波峰事后连续强度（label专用，有未来数据）",
     "波谷事后连续强度（label专用，有未来数据）",
     "波峰局部高位分（label专用，有未来数据）",

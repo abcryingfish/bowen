@@ -7,6 +7,9 @@
 - 执行入口：`ZXW策略技术因子生成.py`。
 - 普通因子输出：`D:\database\signal_daily\factor=<因子名>\year=YYYY\month=MM\`。
 - V2 波峰波谷事后标签输出：`D:\database\signal_daily_label`，不得混入普通因子库。
+- `V2信号波峰波谷` 是用户明确要求放入普通因子库的展示信号，输出到
+  `D:\database\signal_daily\factor=v2_signal_peak_valley`；它仍含未来确认信息，
+  只能用于事后展示和标签分析，不得作为实盘或预测模型特征。
 - 前端分组：`../因子分类/factor_catalog.json`。
 - 前端读取：`../可视化/market_data_service.py`。
 - 日频主键语义：`htsc_code + time`。
@@ -98,7 +101,11 @@ bundle、筹码 part 或筹码状态缓存；这些标的不具备个股换手�
 - 筹码结构：`D:\database\signal_daily\_state\chip_structure_latest_state.parquet`
 - AMA：`D:\database\signal_daily\_state\ama_latest_state.parquet`
 
-读取缓存不会删除原文件。两个缓存均采用“先写临时文件，成功后原子替换正式文件”的方式保存；运行中断时，已存在的旧缓存应保留。只有缓存不存在、参数或算法版本不匹配、缓存不可用时，才会重新初始化或 bootstrap。看到对应的 `*_state_cache_save_done` 日志后，才表示本次状态已经成功持久化。
+读取缓存不会删除原文件。两个缓存均采用“先写临时文件，成功后原子替换正式文件”的方式保存；运行中断时，已存在的旧缓存应保留。板块聚合状态额外采用 pending/commit：计算结果先暂存，全部因子落盘和清单校验为 `complete` 后才提交 `sector_aggregate_latest_state.parquet`。只有缓存不存在、参数或算法版本不匹配、缓存不可用时，才会重新初始化或 bootstrap。看到对应的 `*_state_cache_save_done` 日志后，才表示本次状态已经成功持久化。
+
+历史日期、指定因子、指定 bundle 或指定代码的子集修复只能读取已有状态，禁止改写 AMA、筹码或板块聚合的全局 latest。纯技术入口使用 `--read-only-state-cache` 后必须丢弃 AMA pending；主生成器在 `SCOPED_RUN` 中必须关闭筹码状态提交。子集任务完成后仍以修复前的最新交易日快照为准，待全量日更验收通过后再提交新 latest。
+
+板块聚合状态保存原始日度聚合值，不保存最终分位数；默认尾部为最长 5 年窗口（1260 个交易日）加 60 日缓冲。状态校验包含 `sector_code + trade_date` 唯一性、`last_dt` 对齐、算法版本以及成分快照日期/哈希。同一分析日快照被回补时必须重建；分析日自然向前推进可继续增量。提交成功后由统一热缓存管理器生成 `sector_aggregate_latest_state_YYYYMMDD.parquet`，与其他缓存一样最多保留 5 份。
 
 ## 可复制提示词
 

@@ -76,6 +76,20 @@ LIMIT 100;
 
 前端不要直接连接 Bolt。正确链路是：`前端 -> 可视化/api_server.py -> neo4j Python driver -> Neo4j`。
 
+## 导入猪肉板块 2025 图谱
+
+推荐使用 Bolt 导入脚本，不需要配置 `file:///` 路径：
+
+```powershell
+cd C:\Users\Administrator\Desktop\python_venv\neo4j_local
+$env:NEO4J_PASSWORD = "你的密码"
+.\.venv\Scripts\python.exe .\import_pork_graph.py
+```
+
+`outputs\猪肉板块_2025_图知识库\import.cypher` 中的 `<IMPORT_ROOT>` 是占位符，不能直接执行；只有把 CSV 复制到 Neo4j import 目录并替换为实际路径后，才使用该 Cypher 文件。
+
+CSV 导入包不是运行时依赖。当前运行链路直接读取 Neo4j store 和 Parquet；CSV 已归档到 `C:\neo4j\backups\pork_cleanup_20260827_171141\pork_csv_archive.zip`。只有需要重建或审计时，才解压该归档后运行导入脚本。
+
 ## 数据目录
 
 - `data`：数据库文件

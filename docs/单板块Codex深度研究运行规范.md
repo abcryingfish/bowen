@@ -85,6 +85,45 @@ scoring_policy_version
 - 上一期结果只提供压缩摘要、差异字段和证据ID，不将完整历史正文重新塞入上下文；
 - 不加载其他511个板块的完整研究材料。
 
+### 3.1 板块代码（sector_code）必须以 Neo4j 实际注册为准（2026-09-04 批量研究发现的映射坑）
+
+批量研究时子 Agent 常凭直觉给板块 code，但同花顺 885 系列存在**直觉 code 与注册 code 不一致**的坑，曾导致数据误挂（军工写到新能源汽车节点、光伏写到不存在的节点）。**开工前必须从 Neo4j 查实际注册 code**：
+
+```cypher
+MATCH (s:Sector) WHERE s.code STARTS WITH '885' AND s.name CONTAINS '军工' RETURN s.code, s.name
+```
+
+已确认的常见错误映射（正确的在右侧）：
+
+| 板块名称 | ❌ 直觉 code（错误） | ✅ 实际注册 code |
+|:---------|:-------------------|:----------------|
+| 军工 | 885431.THS | **885700.THS** |
+| 光伏概念 | 885668.THS | **885531.THS** |
+| 新能源汽车 | 885720.THS | **885431.THS** |
+| 黄金概念 | 885530.THS | `sector:ths:gold_concept`（非标准 gid） |
+| 贵金属 | 881169.THS | `sector:ths:precious_metal`（非标准 gid） |
+
+写入 Neo4j 前必须核对：目标 `(:Sector {graph_id})` 节点存在（`MATCH (s:Sector {code:$code})`），且其 name 与板块名一致；不存在则先按 `sector:ths:{code_lower_underscore}` 规范建节点（黄金概念/贵金属两个历史遗留例外用非标准 gid，见 `docs/共享宏观因素驱动索引.md`）。
+
+### 3.2 归一化 JSON 的坑（批量5/6 实战补充 2026-09-04）
+
+1. **新建共享节点必须放 `drivers` 数组**（带完整属性），不能只出现在 `impacts`。`sector_writer.py` 对 `impacts` 中的 gid 只做 MATCH 挂边，若节点不存在则边挂不上（IMPACTS 计数=0）；只有 `drivers` 数组里的 gid 会 MERGE 建节点。批量6 跨境支付(CIPS) 曾把新建共享节点 `driver:macro:dedollarization` 只放 impacts → 补进 drivers 后才写入成功。
+2. **已存在共享节点（复用）**：放 `impacts` 数组即可（只加边不建节点），也可放 `drivers`（sector_writer 对已存在节点跳过属性更新只加 IMPACTS）。规范做法：**复用放 impacts，新建放 drivers**。
+3. **历史 Driver 的 `period` 字段**只给"2010-2024"区间（如 "2013-2015"），近期 Driver 的 period 留空或省略，避免消费端误判历史覆盖。
+4. **impacts 必须覆盖全部板块内 driver**（每个 driver 都要有 impact 条目）+ 复用的共享 gid，不要只放共享 gid（批量4 曾出现 impacts 数 < drivers 数导致部分板块内 driver 无 impact 边）。
+5. **研究 JSON 的中文引号**：子 agent 写 JSON 时若在 title/summary 中直接使用 ASCII 双引号 `"` 包裹中文词（如 `借"桥"出海`），会导致 JSON 解析失败（JSONDecodeError）。写文件时中文强调应使用全角引号 `「」` 或 `“”`，或在写盘前转义。
+6. **evidence 格式差异**：批量4/5/6 研究 agent 产出"证据清单"格式（meta + recent_drivers_2024_2026[] + historical_drivers_2010_2024[] + shared_driver_mapping[]），与 sector_writer 标准格式（drivers[]/drives[]/impacts[]）不兼容，**必须先派"Normalize xxx research"子 agent 转换**，并给足共享池 gid 清单防新建重复节点。
+
+### 3.3 字段标准化豁免（2026-09-05 更新）
+
+以下字段**不强制标准化**，下游 LLM 可直接消费描述性文本：
+
+- **`driver_kind`**：允许 `industry_demand`、`technology`、`sentiment`、`geopolitical`、`policy_regulation`、`industry_supply` 等细分描述，不必强制归入 policy/industry/tech/macro/event 五类。
+- **`direction_of_change` / `direction`**：允许描述性文本如 `金价上涨→利多`、`利多（认知觉醒）/ 利空（监管收紧）`、`降息预期升温→利多;鹰派升温→利空`，不必强制归入 利多/利空/中性/双向 四词。
+- **`gid` 前缀**：`driver:industry_demand:`、`driver:technology:`、`driver:geopolitical:` 等非标准前缀允许保留，不必强制转换为 `driver:industry:`、`driver:tech:`、`driver:event:` 等。
+
+**sector_writer.py 已兼容**上述描述性值，直接写入不报错。Verify 脚本不再因非标准 kind/direction/gid 报修。
+
 ## 4. 单板块研究流程
 
 ### 阶段A：理解板块
@@ -131,6 +170,15 @@ Python提供当前板块的可复算数据：
 
 ### 阶段D：模型逐轮联网研究
 
+**⚠️ 联网方式（2026-09-05 更新）**：内置 `web_search` 工具因 API key 失效不可用，**必须使用 Python `requests` 绕行**：
+
+```python
+# 通过 pwsh 执行 Python 发 HTTP 请求
+python -c "import requests; r=requests.get('https://www.baidu.com/s?wd=关键词', headers={'User-Agent':'Mozilla/5.0'}, timeout=10); print(r.text[:3000])"
+```
+
+也可用 `urllib`、`httpx` 等库，目标：抓取百度/Google 搜索结果、政策原文、财经新闻、研报摘要等公开网页。**禁止**仅依赖模型训练数据做研究，每轮必须至少执行一次联网抓取。
+
 六类来源都必须尝试检索并记录状态：
 
 1. 政策；
@@ -144,7 +192,7 @@ Python提供当前板块的可复算数据：
 
 ```text
 模型提出查询及理由
-→ 工具返回原始结果
+→ Python requests 抓取原始结果
 → 模型阅读并筛选
 → 模型记录有效、错配和冲突
 → 模型基于新线索生成下一轮查询
@@ -175,11 +223,6 @@ fetched_at
 source
 title
 url
-content_hash
-access_level
-raw_content_path
-raw_content_hash
-excerpt_hash
 summary
 linked_dimensions
 stance
@@ -188,7 +231,7 @@ relation_reason
 time_validity
 ```
 
-`access_level`固定为 `full_text | partial | abstract | metadata_only`。`content_hash`与`raw_content_hash`必须对应实际保存的原始响应、正文、有效摘要或Browser正文快照，不得只对模型事后总结计算哈希；`metadata_only`不能进入正式评分。
+> **2026-09-05 简化**：`content_hash`、`raw_content_path`、`raw_content_hash`、`access_level` 不再强制要求，避免存储膨胀。若研究 agent 能抓到原文可附带，但不做审计硬性检查。
 
 证据状态必须区分：
 
@@ -258,7 +301,28 @@ Codex生成结果JSON，Python执行：
 - 新增搜索连续两轮没有产生新的有效主张；
 - 证据已达到“足以支撑主张”的饱和状态。
 
-目标通常为10至20条高质量去重证据，但数量不是发布条件。20条无关公告不如5条直接政策、产业和财务证据。
+### 5.1 研报/报告数量基准（标准参数）
+
+| 板块类型 | 示例 | 至少研报篇数（目标区间） |
+|---|---|---|
+| 概念板块 | 黄金概念、数字货币、人工智能 | 25～35 篇 |
+| 覆盖面广的一级行业 | 881 化工、881 医药生物、881 电子 | 35～45 篇 |
+
+**时间范围要求**：每次研究须覆盖 **2010 年至检索日期**的完整时间线。研究分两部分：
+- **近期驱动（2024~检索日）**：25~35 篇，覆盖 A 宏观/政策、B 产业链/供需、C 个股事件、D 风险四维度
+- **历史周期驱动（2010~2024）**：15~20 篇，覆盖该板块的主要历史周期/重大事件/政策冲击
+
+两部分可在同一子 Agent 任务中一次性产出，或分两次补充（先近期后历史）。
+
+数量是目标基线，不是无脑堆量：25 篇无关公告不如 5 篇直接政策、产业和财务证据。达到基线且满足上述条件即可停止；未达到基线必须继续补充，直至覆盖宏观驱动、产业链/供需、个股重大事件三个维度。
+
+### 5.2 维度要求
+
+每次研究所获研报/报告至少覆盖：
+
+1. **宏观驱动因素**（2～4 个核心驱动各 2～3 篇）
+2. **产业链/供需**（供给端、需求端、库存周期各 2～3 篇）
+3. **个股代表性事件**（板块内权重最大的 3～5 只成分股的最近重大事件/公告各 1～2 篇）
 
 ## 6. 上下文控制
 
@@ -340,9 +404,14 @@ terminal_failed
 Python只用于客观计算、下载模型指定的原始资料、去重、存储和硬校验。
 禁止使用固定关键词规则或名称包含关系代替模型研究，禁止批量生成其他板块结论。
 
+**⚠️ 联网方式**：内置 web_search 工具不可用，必须用 Python requests 抓取网页（百度/Google 搜索、政策原文、财经新闻等）。
+示例：`python -c "import requests; r=requests.get('https://www.baidu.com/s?wd=关键词', headers={'User-Agent':'Mozilla/5.0'}, timeout=10); print(r.text[:3000])"`
+
 严格执行分析日期边界，强制排除北交所股票，区分无有效证据、检索失败、不适用、冲突和错配。
 完成前必须通过证据、主张、评分、预测、Parquet和UTF-8审计。
 审计通过后只提交当前板块结果；失败则按规范记录并重试或进入复核。
+
+> **字段标准化豁免**：driver_kind、direction_of_change、gid 前缀不强制标准化，允许描述性文本，下游 LLM 可直接消费。
 ```
 
 ## 10. 完成检查表

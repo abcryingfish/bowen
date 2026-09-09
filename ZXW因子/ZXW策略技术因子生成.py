@@ -43,6 +43,12 @@ from RSI import get_factor_lookback_config as get_rsi_lookback_config
 from OBV因子 import get_factor_lookback_config as get_obv_lookback_config
 from 唐奇安下通道 import get_factor_lookback_config as get_donchian_lower_lookback_config
 from 动态波动率通道 import get_factor_lookback_config as get_dynamic_volatility_channel_lookback_config
+from V2信号波峰波谷 import (
+    FACTOR_ID as V2_PEAK_VALLEY_SIGNAL_FACTOR_ID,
+    build_v2_peak_valley_signal_bundle,
+    get_factor_lookback_config as get_v2_peak_valley_signal_lookback_config,
+    plan_v2_peak_valley_signal_refresh,
+)
 from 筹码结构因子 import get_factor_lookback_config as get_chip_structure_lookback_config
 from 新HL占比 import get_factor_lookback_config as get_new_hl_ratio_lookback_config
 from 布林带策略 import get_factor_lookback_config as get_boll_strategy_lookback_config
@@ -92,7 +98,12 @@ from 卖出因子_量能 import build_sell_factor_volume_bundle
 from 均线因子 import build_moving_average_factor_bundle
 from 放量下跌因子 import build_volume_drop_factor_bundle
 from 通达信强底信号 import build_tdx_bottom_alert_bundle
-from 板块动量策略常用因子 import build_industry_factor_bundle, build_momentum_factor_bundle
+from 板块动量策略常用因子 import (
+    build_industry_factor_bundle,
+    build_momentum_factor_bundle,
+    commit_sector_aggregate_state,
+    discard_pending_sector_aggregate_state,
+)
 from 股票动量风格评分 import (
     FACTOR_NAME_MAP as MOMENTUM_STYLE_FACTOR_NAME_MAP,
     build_stock_momentum_style_bundle,
@@ -153,9 +164,11 @@ from 股票红利标准化因子 import (
     build_stock_dividend_normalized_factor_bundle,
 )
 from 纯技术面因子_bundle import (
+    RETIRED_FACTOR_IDS,
     get_factor_lookback_config as get_pure_technical_lookback_config,
     iter_pure_technical_factor_bundles,
 )
+from 因子热缓存管理 import update_factor_cache_manifest
 from valid_bar_utils import compute_bundles_with_valid_bar
 from peak_valley_expost_annotation_v2 import (
     V2_FACTOR_NAME_MAP,
@@ -176,7 +189,8 @@ RUN_MODE = "auto"  # 固定自动模式：按缺失检测补写，不做人工 f
 # 仅配置起点；终点固定为运行当天的本机日历日（无需再填 END_DATE）
 START_DATE = "2016-01-01"
 
-# None 表示全市场（自动排除 .YKRS）
+# None 表示全市场（自动排除 .YKRS）。可通过环境变量
+# ZXW_TARGET_CODES（逗号分隔）限制单次增量批次，供大范围修复时分批运行。
 TARGET_CODES: Optional[list[str]] = None
 
 # 选择需要执行的因子文件（bundle）
@@ -190,6 +204,7 @@ SELECTED_BUNDLES = [
     "obv",
     "donchian_lower",
     "dynamic_volatility_channel",
+    "v2_peak_valley_signal",
     "chip_structure",
     "new_hl_ratio",
     "boll_strategy",
@@ -223,6 +238,22 @@ SELECTED_BUNDLES = [
     "pure_technical",
 ]
 
+# 独立下载脚本维护、但仍属于统一日频因子契约的外部因子。
+# 这里复制稳定 ID 映射，避免主生成器反向依赖工具脚本。
+EXTERNAL_MANAGED_FACTOR_NAME_MAP = {
+    "历史人气排名": "history_rank",
+    "历史排名变化": "history_rank_change",
+    "历史排名变化排名": "history_rank_change_rank",
+    "人气热度分数": "hot_rank_score",
+    "当日排名变化": "daily_rank_change",
+    "小时排名变化": "hourly_rank_change",
+    "市场股票总数": "market_stock_count",
+    "新粉丝占比变化": "new_uid_change_rank",
+    "新粉丝占比（%）": "new_uid_rate",
+    "老粉丝占比变化": "old_uid_change_rank",
+    "老粉丝占比（%）": "old_uid_rate",
+}
+
 # 可选：仅回补指定因子；None 表示按已启用 bundle 的全部因子自动补写
 TARGET_FACTORS: Optional[list[str]] = None
 
@@ -248,6 +279,19 @@ if _env_selected_bundles is not None:
 _env_target_factors = _parse_env_list("ZXW_REPAIR_FACTORS")
 if _env_target_factors is not None:
     TARGET_FACTORS = _env_target_factors
+_env_target_codes = _parse_env_list("ZXW_TARGET_CODES")
+if _env_target_codes is not None:
+    TARGET_CODES = [code.upper() for code in _env_target_codes]
+SCOPED_RUN = bool(
+    REPAIR_MODE
+    or _env_selected_bundles is not None
+    or _env_target_factors is not None
+    or _env_target_codes is not None
+)
+if SCOPED_RUN:
+    # 历史/子集运行只消费现有筹码状态，禁止把部分代码或旧日期提交成
+    # 全局 latest。无状态续算会按当前批次完整输入 bootstrap。
+    os.environ["ZXW_CHIP_STATE_CACHE"] = "0"
 
 LOOKBACK_BUFFER_DAYS = 20
 # 历史补齐时单个执行计划的最大计算跨度；只切分计算，不改变因子写入范围。
@@ -266,6 +310,7 @@ BUNDLE_LOOKBACK_LOADERS = {
     "obv": get_obv_lookback_config,
     "donchian_lower": get_donchian_lower_lookback_config,
     "dynamic_volatility_channel": get_dynamic_volatility_channel_lookback_config,
+    "v2_peak_valley_signal": get_v2_peak_valley_signal_lookback_config,
     "chip_structure": get_chip_structure_lookback_config,
     "new_hl_ratio": get_new_hl_ratio_lookback_config,
     "boll_strategy": get_boll_strategy_lookback_config,
@@ -308,6 +353,7 @@ BUNDLE_MODULE_NAMES = {
     "obv": "OBV因子",
     "donchian_lower": "唐奇安下通道",
     "dynamic_volatility_channel": "动态波动率通道",
+    "v2_peak_valley_signal": "V2信号波峰波谷",
     "chip_structure": "筹码结构因子",
     "new_hl_ratio": "新HL占比",
     "boll_strategy": "布林带策略",
@@ -713,6 +759,10 @@ def _build_factor_scope_execution_plans(
 def _build_execution_code_windows(execution_plans: list[dict[str, object]]) -> pd.DataFrame:
     earliest_by_code: dict[str, pd.Timestamp] = {}
     for plan in execution_plans:
+        # 板块聚合只需要日期轴和估值源，不应把完整成分股历史行情
+        # 拉入共享 OHLC 矩阵；否则每个个股批次都会重复加载多年数据。
+        if str(plan.get("scope", "")).strip().lower() == "ths_aggregate":
+            continue
         query_start = pd.Timestamp(plan["query_start"]).floor("D")
         for raw_code in plan.get("codes", []):
             code = str(raw_code).strip().upper()
@@ -1018,15 +1068,22 @@ def _factor_storage_name_map(
 def _write_factor_identity_catalog(
     base_dir: str,
     bundle_catalog: dict[str, dict[str, str]],
+    *,
+    retired_factor_ids: set[str] | None = None,
 ) -> Path:
     """原子写入英文存储 ID 与中文展示标签，供前端统一读取。"""
+    retired = {
+        str(factor_id).strip()
+        for factor_id in (retired_factor_ids or set())
+        if str(factor_id).strip()
+    }
     aliases: dict[str, list[str]] = {}
     factor_bundles: dict[str, list[str]] = {}
     for bundle_name, factor_map in bundle_catalog.items():
         for display_name, factor_id in factor_map.items():
             display = str(display_name).strip()
             stable_id = str(factor_id).strip()
-            if not display or not stable_id:
+            if not display or not stable_id or stable_id in retired:
                 continue
             aliases.setdefault(stable_id, [])
             if display not in aliases[stable_id]:
@@ -1045,7 +1102,7 @@ def _write_factor_identity_catalog(
         if isinstance(existing_aliases, dict):
             for factor_id, names in existing_aliases.items():
                 stable_id = str(factor_id).strip()
-                if not stable_id or not isinstance(names, list):
+                if not stable_id or stable_id in retired or not isinstance(names, list):
                     continue
                 aliases.setdefault(stable_id, [])
                 for name in names:
@@ -1056,7 +1113,7 @@ def _write_factor_identity_catalog(
         if isinstance(existing_bundles, dict):
             for factor_id, bundle_names in existing_bundles.items():
                 stable_id = str(factor_id).strip()
-                if not stable_id or not isinstance(bundle_names, list):
+                if not stable_id or stable_id in retired or not isinstance(bundle_names, list):
                     continue
                 factor_bundles.setdefault(stable_id, [])
                 for bundle_name in bundle_names:
@@ -1070,6 +1127,7 @@ def _write_factor_identity_catalog(
         "factor_labels": {factor_id: names[0] for factor_id, names in aliases.items()},
         "factor_aliases": aliases,
         "factor_bundles": factor_bundles,
+        "retired_factor_ids": sorted(retired),
     }
     meta_dir = Path(base_dir) / "_meta"
     meta_dir.mkdir(parents=True, exist_ok=True)
@@ -1111,6 +1169,8 @@ def _compute_selected_bundles_for_planning(O, H, L, C, V, selected_bundles, T=No
                 atr_multiplier=1.5,
             )
         )
+    if "v2_peak_valley_signal" in selected_bundle_set:
+        bundle_outputs.append(build_v2_peak_valley_signal_bundle(C=C))
     if "chip_structure" in selected_bundle_set:
         _chip_stock_codes = {
             str(code).strip().upper()
@@ -1417,24 +1477,55 @@ def _load_factor_last_date_map(base_dir: str) -> dict[str, pd.Timestamp]:
     paths = _collect_latest_factor_partition_paths(base_dir)
     out: dict[str, pd.Timestamp] = {}
     if paths:
-        placeholders = ", ".join(["?"] * len(paths))
-        sql = f"""
-        SELECT
-            CAST(factor AS VARCHAR) AS factor_partition,
-            MAX(CAST(time AS DATE)) AS max_dt
-        FROM read_parquet([{placeholders}], hive_partitioning=1, union_by_name=true)
-        GROUP BY 1
-        """
-        try:
-            df_map = con.execute(sql, paths).df()
-        except Exception:
-            df_map = pd.DataFrame()
-        for _, row in df_map.iterrows():
-            factor_partition = str(row.get("factor_partition", "")).strip()
-            max_dt = row.get("max_dt")
-            if not factor_partition or pd.isna(max_dt):
+        readable_paths: list[str] = []
+        for parquet_path in paths:
+            try:
+                file_size = Path(parquet_path).stat().st_size
+            except OSError as exc:
+                print(f"[WARN] 因子水位跳过不可访问文件: {parquet_path} ({exc})")
                 continue
-            out[factor_partition] = pd.Timestamp(max_dt).floor("D")
+            if file_size < 12:
+                print(
+                    f"[WARN] 因子水位跳过过小 Parquet: {parquet_path} "
+                    f"(bytes={file_size})"
+                )
+                continue
+            readable_paths.append(parquet_path)
+
+        def load_path_group(path_group: list[str]) -> None:
+            if not path_group:
+                return
+            placeholders = ", ".join(["?"] * len(path_group))
+            sql = f"""
+            SELECT
+                CAST(factor AS VARCHAR) AS factor_partition,
+                MAX(CAST(time AS DATE)) AS max_dt
+            FROM read_parquet([{placeholders}], hive_partitioning=1, union_by_name=true)
+            GROUP BY 1
+            """
+            try:
+                df_map = con.execute(sql, path_group).df()
+            except Exception as exc:
+                if len(path_group) == 1:
+                    print(f"[WARN] 因子水位跳过损坏 Parquet: {path_group[0]} ({exc})")
+                    return
+                midpoint = len(path_group) // 2
+                load_path_group(path_group[:midpoint])
+                load_path_group(path_group[midpoint:])
+                return
+
+            for _, row in df_map.iterrows():
+                factor_partition = str(row.get("factor_partition", "")).strip()
+                max_dt = row.get("max_dt")
+                if not factor_partition or pd.isna(max_dt):
+                    continue
+                latest_date = pd.Timestamp(max_dt).floor("D")
+                current = out.get(factor_partition)
+                out[factor_partition] = (
+                    max(current, latest_date) if current is not None else latest_date
+                )
+
+        load_path_group(readable_paths)
 
     base_path = Path(base_dir)
     factor_dirs = sorted(base_path.glob("factor=*")) if base_path.exists() else []
@@ -1807,12 +1898,38 @@ def _update_pure_technical_factors(end_date: str) -> None:
                 str(REPAIR_END_DATE),
             ]
         )
+    if SCOPED_RUN:
+        command.append("--read-only-state-cache")
     print("纯技术因子预更新: 全市场代码一次性向量化计算")
     subprocess.run(command, cwd=str(runner_path.parent), check=True)
 
 
-if "pure_technical" in selected_bundle_set:
+def _target_factors_require_pure_technical() -> bool:
+    if not TARGET_FACTORS:
+        return True
+    cache_path = Path(FACTOR_LIBRARY_BASE_DIR) / "_meta" / "pure_technical_factor_catalog_cache.json"
+    try:
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        pure_factor_ids = {
+            str(factor_id).strip()
+            for factor_id in payload.get("factor_ids", [])
+            if str(factor_id).strip()
+        }
+    except (OSError, ValueError, TypeError):
+        # 缓存不可用时保持原行为，避免漏跑真正的纯技术因子。
+        return True
+    requested = {
+        str(factor_id).strip()
+        for factor_id in TARGET_FACTORS
+        if str(factor_id).strip()
+    }
+    return bool(requested & pure_factor_ids)
+
+
+if "pure_technical" in selected_bundle_set and _target_factors_require_pure_technical():
     _update_pure_technical_factors(END_DATE)
+elif "pure_technical" in selected_bundle_set and TARGET_FACTORS:
+    print("指定因子不属于 pure_technical，本次跳过纯技术因子预更新。")
 BATCH_COMPLETE_DATE = _get_batch_complete_date(FACTOR_LIBRARY_BASE_DIR)
 
 _peak_valley_v2_existing_map = _load_factor_last_date_map(
@@ -1896,14 +2013,40 @@ if AUTO_PLAN_FROM_FACTOR_LIBRARY:
             factor_last_dt_map=_factor_last_dt_map,
             batch_complete_date=BATCH_COMPLETE_DATE,
         )
+        if not REPAIR_MODE and not PREQUERY_PLAN_DF.empty:
+            _v2_signal_rows = PREQUERY_PLAN_DF[
+                PREQUERY_PLAN_DF["factor_en"].astype(str).eq(V2_PEAK_VALLEY_SIGNAL_FACTOR_ID)
+            ]
+            if not _v2_signal_rows.empty:
+                _v2_signal_index = _v2_signal_rows.index[0]
+                _v2_signal_refresh = plan_v2_peak_valley_signal_refresh(
+                    _peak_valley_v2_source_dates,
+                    existing_last_date=_factor_last_dt_map.get(V2_PEAK_VALLEY_SIGNAL_FACTOR_ID),
+                    start_date=START_DATE,
+                    end_date=END_DATE,
+                )
+                if _v2_signal_refresh["needs_refresh"]:
+                    _v2_signal_write_start = pd.Timestamp(
+                        _v2_signal_refresh["write_start"]
+                    ).floor("D")
+                    PREQUERY_PLAN_DF.loc[_v2_signal_index, "status"] = "stale"
+                    PREQUERY_PLAN_DF.loc[_v2_signal_index, "plan_start"] = _v2_signal_write_start
+                    PREQUERY_PLAN_DF.loc[_v2_signal_index, "write_start"] = _v2_signal_write_start
+                    PREQUERY_PLAN_DF.loc[_v2_signal_index, "plan_end"] = pd.Timestamp(END_DATE).floor("D")
+                    PREQUERY_PLAN_DF.loc[_v2_signal_index, "reason"] = (
+                        f"未来确认信号尾部覆盖，自 {_v2_signal_write_start.date()} 重算"
+                    )
         if REPAIR_MODE and not PREQUERY_PLAN_DF.empty:
-            PREQUERY_PLAN_DF.loc[:, "status"] = "stale"
-            PREQUERY_PLAN_DF.loc[:, "reason"] = (
+            # 历史日期可能缺少大量代码，但因子最大日期仍在修复日之后。
+            # 修复模式必须强制重算已选因子，不能只依赖最大日期水位。
+            _repair_targets = PREQUERY_PLAN_DF.index
+            PREQUERY_PLAN_DF.loc[_repair_targets, "status"] = "stale"
+            PREQUERY_PLAN_DF.loc[_repair_targets, "reason"] = (
                 f"定向修复 {REPAIR_START_DATE} ~ {REPAIR_END_DATE}"
             )
-            PREQUERY_PLAN_DF.loc[:, "plan_start"] = pd.Timestamp(REPAIR_START_DATE)
-            PREQUERY_PLAN_DF.loc[:, "write_start"] = pd.Timestamp(REPAIR_START_DATE)
-            PREQUERY_PLAN_DF.loc[:, "plan_end"] = pd.Timestamp(REPAIR_END_DATE)
+            PREQUERY_PLAN_DF.loc[_repair_targets, "plan_start"] = pd.Timestamp(REPAIR_START_DATE)
+            PREQUERY_PLAN_DF.loc[_repair_targets, "write_start"] = pd.Timestamp(REPAIR_START_DATE)
+            PREQUERY_PLAN_DF.loc[_repair_targets, "plan_end"] = pd.Timestamp(REPAIR_END_DATE)
         _need_compute = PREQUERY_PLAN_DF[PREQUERY_PLAN_DF["status"].isin(["missing", "stale"])].copy()
 
         if not _need_compute.empty:
@@ -1921,10 +2064,12 @@ if AUTO_PLAN_FROM_FACTOR_LIBRARY:
             _standard_plan_codes = set(_standard_market_source_code_set)
             _sector_plan_codes = set(_sector_source_code_set)
             _all_plan_codes = set(_source_code_set)
+            _stock_plan_codes = set(_stock_source_code_set)
             if _manual_code_set:
                 _standard_plan_codes &= _manual_code_set
                 _sector_plan_codes &= _manual_code_set
                 _all_plan_codes &= _manual_code_set
+                _stock_plan_codes &= _manual_code_set
 
             PREQUERY_EXECUTION_PLANS = _build_factor_scope_execution_plans(
                 factor_plan_df=PREQUERY_PLAN_DF,
@@ -1932,7 +2077,7 @@ if AUTO_PLAN_FROM_FACTOR_LIBRARY:
                 selected_bundles=PREQUERY_SELECTED_BUNDLES,
                 standard_market_codes=_standard_plan_codes,
                 all_market_codes=_all_plan_codes,
-                stock_codes=set(_stock_source_code_set),
+                stock_codes=_stock_plan_codes,
                 sector_codes=_sector_plan_codes,
                 factor_lookback_days=_factor_lookback_days,
                 buffer_days=LOOKBACK_BUFFER_DAYS,
@@ -1950,6 +2095,38 @@ if AUTO_PLAN_FROM_FACTOR_LIBRARY:
                 })
         else:
             PREQUERY_SELECTED_BUNDLES = []
+
+if TARGET_CODES and PREQUERY_EXECUTION_PLANS:
+    _target_code_unsafe_bundles = {
+        "stock_momentum_style",
+        "stock_low_volatility_style_score",
+        "stock_liquidity_composite",
+        "stock_size_style_pure",
+        "stock_value_normalized",
+        "stock_value_model",
+        "stock_value_model_industry_normalized",
+        "stock_value_model_multi_board_normalized",
+        "stock_growth_normalized",
+        "stock_growth_industry_normalized",
+        "stock_growth_multi_board_normalized",
+        "stock_dividend_normalized",
+    }
+    _unsafe_target_code_plans = [
+        plan
+        for plan in PREQUERY_EXECUTION_PLANS
+        if str(plan.get("bundle", "")).strip().lower() in _target_code_unsafe_bundles
+        or str(plan.get("scope", "")).strip().lower() == "ths_aggregate"
+    ]
+    if _unsafe_target_code_plans:
+        _unsafe_labels = sorted({
+            f"{str(plan.get('bundle', '')).strip()}/{str(plan.get('scope', '')).strip()}"
+            for plan in _unsafe_target_code_plans
+        })
+        raise ValueError(
+            "ZXW_TARGET_CODES 不能用于横截面标准化或板块聚合因子，"
+            "否则每个代码批次会改变比较总体或只聚合部分成分股。"
+            f"请对这些计划使用整市场修复: {_unsafe_labels}"
+        )
 
 _fallback_target_codes = _resolve_non_stock_fallback_target_codes(
     auto_plan=AUTO_PLAN_FROM_FACTOR_LIBRARY,
@@ -2055,6 +2232,28 @@ if _PEAK_VALLEY_V2_NEEDS_REFRESH and _PEAK_VALLEY_V2_TARGET_CODES:
 _execution_code_windows_enabled = not _execution_code_windows.empty
 if _execution_code_windows_enabled:
     con.register("_zxw_execution_code_windows", _execution_code_windows)
+
+_aggregate_plan_starts = [
+    pd.Timestamp(plan["query_start"]).floor("D")
+    for plan in globals().get("PREQUERY_EXECUTION_PLANS", [])
+    if str(plan.get("scope", "")).strip().lower() == "ths_aggregate"
+    and plan.get("query_start") is not None
+]
+if _aggregate_plan_starts:
+    _aggregate_dates_df = con.execute(
+        f"""
+        SELECT DISTINCT CAST(time AS DATE) AS trade_date
+        FROM {VIEW_NAME}
+        WHERE CAST(time AS DATE) >= DATE '{min(_aggregate_plan_starts).date()}'
+          AND CAST(time AS DATE) <= DATE '{END_DATE}'
+        ORDER BY trade_date
+        """
+    ).df()
+    EXECUTION_AGGREGATE_DATE_INDEX = pd.DatetimeIndex(
+        pd.to_datetime(_aggregate_dates_df["trade_date"], errors="coerce").dropna()
+    ).floor("D")
+else:
+    EXECUTION_AGGREGATE_DATE_INDEX = pd.DatetimeIndex([])
 
 
 def _sql_escape_htsc(code: str) -> str:
@@ -2241,13 +2440,23 @@ _market_compute_bundles = [
     for bundle in globals().get("PREQUERY_SELECTED_BUNDLES", [])
     if bundle not in POST_WRITE_DERIVED_BUNDLES
 ]
+_aggregate_only_plan = bool(PREQUERY_EXECUTION_PLANS) and all(
+    str(plan.get("scope", "")).strip().lower() == "ths_aggregate"
+    for plan in PREQUERY_EXECUTION_PLANS
+)
 _skip_market_load = (
     AUTO_PLAN_FROM_FACTOR_LIBRARY
     and len(_market_compute_bundles) == 0
     and not _PEAK_VALLEY_V2_NEEDS_REFRESH
 )
 
-if _skip_market_load:
+if _aggregate_only_plan and not _PEAK_VALLEY_V2_NEEDS_REFRESH:
+    # 板块聚合直接查询估值源；不需要加载多年个股 OHLC 宽矩阵。
+    df_multi = pd.DataFrame(
+        columns=["time", "htsc_code", "open", "high", "low", "close", "volume"]
+    )
+    print("仅板块聚合计划，跳过个股 OHLC 读取。")
+elif _skip_market_load:
     print("预加载计划显示无需补写，跳过市场数据读取。")
     df_multi = _execute_window_sql_with_adj_fallback(_select_window_sql("AND FALSE"))
 elif not _ordered_codes:
@@ -2583,6 +2792,7 @@ from RSI import build_rsi_factor_bundle
 from OBV因子 import build_obv_factor_bundle
 from 唐奇安下通道 import build_donchian_lower_channel_factor_bundle
 from 动态波动率通道 import build_dynamic_volatility_channel_factor_bundle
+from V2信号波峰波谷 import build_v2_peak_valley_signal_bundle
 from 筹码结构因子 import build_chip_structure_factor_bundle, clear_chip_structure_bundle_cache
 from 新HL占比 import build_new_hl_ratio_factor_bundle
 from 布林带策略 import build_boll_strategy_factor_bundle
@@ -2719,6 +2929,8 @@ def _compute_selected_bundles_raw(
         _add("donchian_lower", build_donchian_lower_channel_factor_bundle(C=C, n=10))
     if "dynamic_volatility_channel" in selected_bundle_set:
         _add("dynamic_volatility_channel", build_dynamic_volatility_channel_factor_bundle(H=H, L=L, C=C, high_window=20, atr_window=14, atr_multiplier=1.5))
+    if "v2_peak_valley_signal" in selected_bundle_set:
+        _add("v2_peak_valley_signal", build_v2_peak_valley_signal_bundle(C=C))
     if "new_hl_ratio" in selected_bundle_set:
         _add("new_hl_ratio", build_new_hl_ratio_factor_bundle(C=C, window=20))
     if "boll_strategy" in selected_bundle_set:
@@ -3300,12 +3512,43 @@ if compute_bundles:
             plan_end=_compute_end,
         ):
             print(_progress_line)
-        _market_frames = _build_execution_plan_market_frames(
-            EXECUTION_MARKET_LONG,
-            codes=_execution_plan.get("codes", []),
-            query_start=_compute_start,
-            plan_end=_compute_end,
-        )
+        if _scope.lower() == "ths_aggregate":
+            # 行业 PB/利润聚合直接读取估值源；这里只提供完整日期轴和
+            # 成分股代码，避免为聚合计算构造多年 OHLC 宽矩阵。
+            _aggregate_dates = EXECUTION_AGGREGATE_DATE_INDEX[
+                (EXECUTION_AGGREGATE_DATE_INDEX >= _compute_start)
+                & (EXECUTION_AGGREGATE_DATE_INDEX <= _compute_end)
+            ]
+            _aggregate_codes = sorted({
+                str(code).strip().upper()
+                for code in _execution_plan.get("codes", [])
+                if str(code).strip()
+            })
+            if len(_aggregate_dates) == 0 or not _aggregate_codes:
+                _market_frames = None
+            else:
+                _empty = pd.DataFrame(
+                    np.nan,
+                    index=_aggregate_dates,
+                    columns=_aggregate_codes,
+                    dtype=float,
+                )
+                _market_frames = {
+                    "O": _empty,
+                    "H": _empty,
+                    "L": _empty,
+                    "C": _empty,
+                    "C_UNADJUSTED": _empty,
+                    "V": _empty,
+                    "valid_bar": _empty.astype(bool),
+                }
+        else:
+            _market_frames = _build_execution_plan_market_frames(
+                EXECUTION_MARKET_LONG,
+                codes=_execution_plan.get("codes", []),
+                query_start=_compute_start,
+                plan_end=_compute_end,
+            )
         if _market_frames is None:
             factor_log("bundle.skip", bundle=_bundle_label, scope=_scope, reason="no_input_data", sec=0.0)
             continue
@@ -4117,6 +4360,7 @@ def _build_factor_save_tasks(
     existing_last_dt: pd.Timestamp | None,
     existing_codes: set[str] | None = None,
     drop_null_values: bool = False,
+    rewrite_existing_range: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(factor_df, pd.DataFrame) or factor_df.empty:
         return []
@@ -4147,6 +4391,9 @@ def _build_factor_save_tasks(
             if repair_start_dt <= repair_end_dt
             else []
         )
+
+    if rewrite_existing_range:
+        return [_task(factor_df, start_dt, end_dt)]
 
     if existing_last_dt is None:
         return [_task(factor_df, start_dt, end_dt)]
@@ -4222,6 +4469,7 @@ def save_factor_dfs_to_factor_partitioned_parquet(
     factor_time_ranges: dict[str, tuple[pd.Timestamp, pd.Timestamp]] | None = None,
     factor_last_dt_map: dict[str, pd.Timestamp] | None = None,
     drop_null_factor_keys: set[str] | None = None,
+    rewrite_existing_factor_keys: set[str] | None = None,
 ) -> None:
     if not factor_dfs_dict:
         print("没有可保存的因子数据。")
@@ -4248,6 +4496,11 @@ def save_factor_dfs_to_factor_partitioned_parquet(
     sparse_factor_keys = {
         str(factor_key).strip()
         for factor_key in (drop_null_factor_keys or set())
+        if str(factor_key).strip()
+    }
+    rewrite_factor_keys = {
+        str(factor_key).strip()
+        for factor_key in (rewrite_existing_factor_keys or set())
         if str(factor_key).strip()
     }
 
@@ -4292,6 +4545,7 @@ def save_factor_dfs_to_factor_partitioned_parquet(
                 end_dt=task_end_dt,
                 existing_last_dt=storage_item.get("last_dt"),
                 drop_null_values=str(eng_name) in sparse_factor_keys,
+                rewrite_existing_range=str(eng_name) in rewrite_factor_keys,
             )
         )
 
@@ -4417,6 +4671,8 @@ save_factor_dfs_to_factor_partitioned_parquet(
     END_DATE,
     factor_time_ranges=_planned_ranges if _planned_ranges else None,
     factor_last_dt_map=globals().get("_factor_last_dt_map"),
+    drop_null_factor_keys={V2_PEAK_VALLEY_SIGNAL_FACTOR_ID},
+    rewrite_existing_factor_keys={V2_PEAK_VALLEY_SIGNAL_FACTOR_ID},
 )
 
 def _run_stock_size_style_pure_post_write(
@@ -5519,6 +5775,7 @@ def _signal_part_compact_month_partition(
     overwrite: bool = False,
     replace_start: pd.Timestamp | None = None,
     replace_end: pd.Timestamp | None = None,
+    replace_codes: set[str] | None = None,
 ) -> tuple[int, int]:
     part_paths = sorted(month_dir.glob("part_*.parquet"))
     if not part_paths:
@@ -5541,6 +5798,22 @@ def _signal_part_compact_month_partition(
         .sort(SIGNAL_PART_KEY_COLS)
     )
 
+    normalized_replace_codes = sorted({
+        str(code).strip().upper()
+        for code in (replace_codes or set())
+        if str(code).strip()
+    })
+    if normalized_replace_codes:
+        unexpected_codes = new_df.filter(
+            ~pl.col("htsc_code").str.to_uppercase().is_in(normalized_replace_codes)
+        )
+        if not unexpected_codes.is_empty():
+            samples = unexpected_codes.select("htsc_code").unique().head(5).to_series().to_list()
+            raise ValueError(
+                "指定代码修复生成了范围外代码，拒绝合并以防覆盖错误: "
+                f"{month_dir}，样例={samples}"
+            )
+
     old_df = _read_existing_partition(str(merged_path))
     if old_df is not None:
         old_df = _normalize_signal_part_schema(old_df)
@@ -5551,9 +5824,13 @@ def _signal_part_compact_month_partition(
         if replace_start is not None and replace_end is not None:
             replace_start = pd.Timestamp(replace_start).floor("D")
             replace_end = pd.Timestamp(replace_end).floor("D")
-            old_outside = old_df.filter(
-                (pl.col("time") < replace_start) | (pl.col("time") > replace_end)
-            )
+            keep_old = (pl.col("time") < replace_start) | (pl.col("time") > replace_end)
+            if normalized_replace_codes:
+                # 指定代码修复只能替换这些代码，不能删除同日其他批次已写入的数据。
+                keep_old = keep_old | ~pl.col("htsc_code").str.to_uppercase().is_in(
+                    normalized_replace_codes
+                )
+            old_outside = old_df.filter(keep_old)
             save_df = (
                 pl.concat([old_outside, new_df], how="vertical_relaxed")
                 .sort(SIGNAL_PART_KEY_COLS)
@@ -5590,6 +5867,7 @@ def _signal_part_compact_month_partition_task(
     overwrite: bool = False,
     replace_start: pd.Timestamp | None = None,
     replace_end: pd.Timestamp | None = None,
+    replace_codes: set[str] | None = None,
 ) -> tuple[Path, int, int]:
     parts, rows = _signal_part_compact_month_partition(
         month_dir,
@@ -5597,6 +5875,7 @@ def _signal_part_compact_month_partition_task(
         overwrite=overwrite,
         replace_start=replace_start,
         replace_end=replace_end,
+        replace_codes=replace_codes,
     )
     return month_dir, parts, rows
 
@@ -5611,6 +5890,7 @@ def compact_signal_daily_parts(
     overwrite: bool = False,
     replace_start: pd.Timestamp | None = None,
     replace_end: pd.Timestamp | None = None,
+    replace_codes: set[str] | None = None,
 ) -> None:
     base_path = Path(base_dir)
     if not base_path.exists():
@@ -5640,6 +5920,7 @@ def compact_signal_daily_parts(
                 overwrite=overwrite,
                 replace_start=replace_start,
                 replace_end=replace_end,
+                replace_codes=replace_codes,
             )
             if parts > 0:
                 touched_months += 1
@@ -5648,7 +5929,7 @@ def compact_signal_daily_parts(
         with ThreadPoolExecutor(max_workers=worker_count) as executor:
             task_args = {
                 month_dir: (
-                    (month_dir, keep_parts, overwrite, replace_start, replace_end)
+                    (month_dir, keep_parts, overwrite, replace_start, replace_end, replace_codes)
                     if overwrite
                     else (month_dir, keep_parts)
                 )
@@ -5704,6 +5985,7 @@ if peak_valley_v2_label_factor_dfs and peak_valley_v2_label_name_map:
             overwrite=True,
             replace_start=pd.Timestamp(_v2_label_start_date).floor("D"),
             replace_end=pd.Timestamp(END_DATE).floor("D"),
+            replace_codes=set(_peak_valley_v2_manual_codes) or None,
         )
     _write_factor_identity_catalog(
         PEAK_VALLEY_V2_LABEL_OUTPUT_BASE_DIR,
@@ -5780,11 +6062,23 @@ def _finalize_factor_batch(
                 "base_dir": base_dir,
                 "factor": factor_name,
             }
-            if REPAIR_MODE:
+            planned_range = globals().get("PLANNED_FACTOR_TIME_RANGES", {}).get(factor_name)
+            if factor_name == V2_PEAK_VALLEY_SIGNAL_FACTOR_ID and planned_range and not REPAIR_MODE:
+                compact_kwargs.update(
+                    overwrite=True,
+                    replace_start=pd.Timestamp(planned_range[0]).floor("D"),
+                    replace_end=pd.Timestamp(planned_range[1]).floor("D"),
+                )
+            elif REPAIR_MODE:
                 compact_kwargs.update(
                     overwrite=True,
                     replace_start=pd.Timestamp(REPAIR_START_DATE).floor("D"),
                     replace_end=pd.Timestamp(REPAIR_END_DATE).floor("D"),
+                    replace_codes={
+                        str(code).strip().upper()
+                        for code in (TARGET_CODES or [])
+                        if str(code).strip()
+                    } or None,
                 )
                 repair_start = pd.Timestamp(REPAIR_START_DATE).floor("D")
                 repair_end = pd.Timestamp(REPAIR_END_DATE).floor("D")
@@ -5795,9 +6089,9 @@ def _finalize_factor_batch(
                     )
             selected_compact_func(**compact_kwargs)
 
-    if REPAIR_MODE:
+    if SCOPED_RUN:
         path = _batch_watermark_path(base_dir)
-        print(f"定向修复不改写整批完成水位: {path}")
+        print(f"定向/子集运行不改写整批完成水位: {path}")
         return path
 
     complete_date = target_dt
@@ -5902,11 +6196,13 @@ _stock_momentum_5d_start = _stock_momentum_rebuild_start(
     STOCK_MOMENTUM_5D_OUTPUT_DIR,
     END_DATE,
 )
+_rebuilt_stock_momentum_factor_ids: set[str] = set()
 if _stock_momentum_5d_start is not None:
     rebuild_stock_momentum_5d(
         start_date=_stock_momentum_5d_start,
         end_date=END_DATE,
     )
+    _rebuilt_stock_momentum_factor_ids.add("stock_momentum_5d")
 _stock_momentum_20d_start = _stock_momentum_rebuild_start(
     STOCK_MOMENTUM_20D_OUTPUT_DIR,
     END_DATE,
@@ -5916,6 +6212,7 @@ if _stock_momentum_20d_start is not None:
         start_date=_stock_momentum_20d_start,
         end_date=END_DATE,
     )
+    _rebuilt_stock_momentum_factor_ids.add("stock_momentum_20d")
 
 
 # 保存、校验和增量 part 合并全部成功后，最后更新整批完成水位。
@@ -5923,6 +6220,7 @@ _managed_factor_name_map = {
     str(ch_name): str(eng_name)
     for bundle_name in SELECTED_BUNDLES
     for ch_name, eng_name in bundle_factor_catalog.get(bundle_name, {}).items()
+    if str(eng_name).strip() not in RETIRED_FACTOR_IDS
 }
 _managed_factor_name_map.update(
     {
@@ -5930,15 +6228,41 @@ _managed_factor_name_map.update(
         "股票20日动量": "stock_momentum_20d",
     }
 )
+_managed_factor_name_map.update(EXTERNAL_MANAGED_FACTOR_NAME_MAP)
 bundle_factor_catalog["stock_short_momentum"] = {
     "股票5日动量": "stock_momentum_5d",
     "股票20日动量": "stock_momentum_20d",
 }
+bundle_factor_catalog["external_daily"] = dict(EXTERNAL_MANAGED_FACTOR_NAME_MAP)
 _factor_identity_catalog_path = _write_factor_identity_catalog(
     OUTPUT_BASE_DIR,
     bundle_factor_catalog,
+    retired_factor_ids=RETIRED_FACTOR_IDS,
 )
 print(f"因子身份目录已更新: {_factor_identity_catalog_path}")
+try:
+    with open(_factor_identity_catalog_path, "r", encoding="utf-8") as _identity_stream:
+        _factor_identity_payload = json.load(_identity_stream)
+except (OSError, ValueError) as _identity_exc:
+    raise RuntimeError(f"因子身份目录无法读取: {_identity_exc}") from _identity_exc
+_factor_manifest_ids = {
+    str(factor_id).strip()
+    for factor_id in _factor_identity_payload.get("factor_aliases", {})
+    if str(factor_id).strip() and str(factor_id).strip() not in RETIRED_FACTOR_IDS
+}
+if not _factor_manifest_ids:
+    raise RuntimeError("因子身份目录没有可用受管因子，拒绝更新全量缓存清单")
+_updated_factor_ids = {
+    str(factor_id).strip()
+    for factor_id in factor_dfs
+    if str(factor_id).strip()
+}
+_updated_factor_ids.update(
+    str(factor_id).strip()
+    for factor_id in globals().get("_STREAMED_FACTOR_KEYS", set())
+    if str(factor_id).strip()
+)
+_updated_factor_ids.update(_rebuilt_stock_momentum_factor_ids)
 _finalize_memory_factor_name_map = {
     ch_name: eng_name
     for ch_name, eng_name in factor_name_map.items()
@@ -5957,6 +6281,54 @@ _finalize_factor_batch(
     ths_only_factor_keys=SECTOR_OUTPUT_FACTOR_KEYS,
     managed_factor_name_map=_managed_factor_name_map,
 )
+_factor_cache_manifest_path = Path(OUTPUT_BASE_DIR) / "_state" / "factor_cache_manifest.json"
+if SCOPED_RUN:
+    # 历史日期、指定因子或指定代码运行不代表全量水位，不能把全局
+    # asof_date 倒退，也不能在每个代码批次重复扫描最近覆盖。
+    discard_pending_sector_aggregate_state()
+    print(f"定向/子集运行不改写全局因子热缓存清单: {_factor_cache_manifest_path}")
+else:
+    _factor_cache_manifest_path = update_factor_cache_manifest(
+        factor_base_dir=OUTPUT_BASE_DIR,
+        target_date=pd.Timestamp(END_DATE),
+        factor_ids=_factor_manifest_ids,
+        state_dir=Path(OUTPUT_BASE_DIR) / "_state",
+        retired_factor_ids=RETIRED_FACTOR_IDS,
+        updated_factor_ids=_updated_factor_ids,
+        rotate_snapshots=True,
+    )
+    print(f"因子热缓存清单已更新: {_factor_cache_manifest_path}")
+
+# 板块聚合状态只在整批因子清单 complete 后提交；否则丢弃本次进程内
+# 暂存，避免失败运行把未验收的中间结果发布成 latest。提交后再次刷新清单，
+# 让板块状态的 status 和当日快照与实际文件一致。
+try:
+    _factor_cache_manifest_payload = (
+        json.loads(_factor_cache_manifest_path.read_text(encoding="utf-8"))
+        if not SCOPED_RUN
+        else {}
+    )
+except (OSError, ValueError) as _manifest_exc:
+    discard_pending_sector_aggregate_state()
+    raise RuntimeError(f"因子热缓存清单无法读取，拒绝提交板块聚合状态: {_manifest_exc}") from _manifest_exc
+
+if SCOPED_RUN:
+    print("定向/子集运行跳过板块聚合状态提交和快照轮转。")
+elif str(_factor_cache_manifest_payload.get("status", "")).strip().lower() == "complete":
+    commit_sector_aggregate_state()
+    _factor_cache_manifest_path = update_factor_cache_manifest(
+        factor_base_dir=OUTPUT_BASE_DIR,
+        target_date=pd.Timestamp(END_DATE),
+        factor_ids=_factor_manifest_ids,
+        state_dir=Path(OUTPUT_BASE_DIR) / "_state",
+        retired_factor_ids=RETIRED_FACTOR_IDS,
+        updated_factor_ids=_updated_factor_ids,
+        rotate_snapshots=True,
+    )
+    print(f"板块聚合状态已提交，热缓存清单已刷新: {_factor_cache_manifest_path}")
+else:
+    discard_pending_sector_aggregate_state()
+    print("因子热缓存清单 incomplete，跳过板块聚合状态提交和快照轮转。")
 
 
 _style_monitor_backtrader_root = Path(__file__).resolve().parents[1] / "backtrader"

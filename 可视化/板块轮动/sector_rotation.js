@@ -279,7 +279,12 @@
             items.forEach((item) => sectorCodeKeys(item.htsc_code || item.code).forEach((key) => state.modelSignalByCode.set(key, item)));
             document.querySelectorAll("#sector-grid .sector-card").forEach((card) => updateModelSignalCard(card));
             const latestTime = payload.data?.latest_time || "未知日期";
-            const loadedCount = state.modelSignalByCode.size;
+            // 每个板块可能有带后缀和不带后缀两个匹配键，计数应按 API 返回的板块代码去重。
+            const loadedCount = new Set(
+                items
+                    .map((item) => String(item.htsc_code || item.code || "").trim().toUpperCase())
+                    .filter(Boolean),
+            ).size;
             document.getElementById("sector-state").textContent = `峰谷模型已加载：${latestTime}，${loadedCount} 个板块`;
             if (state.modelSortActive) sortCardsByModelSignal();
         } catch (error) {

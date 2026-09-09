@@ -8,9 +8,16 @@ import pytest
 import api_server
 from market_data_service import (
     MarketDataValidationError,
+    normalize_index_market_code,
     query_index_market_bars,
     query_index_market_returns,
 )
+
+
+def test_normalize_index_market_code_adds_ths_suffix_for_sector_codes():
+    assert normalize_index_market_code("885573") == "885573.THS"
+    assert normalize_index_market_code("885573.THS") == "885573.THS"
+    assert normalize_index_market_code("399001.SZ") == "399001.SZ"
 
 
 def test_batch_returns_match_single_sector_bars():

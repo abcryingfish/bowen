@@ -130,6 +130,7 @@ flowchart LR
 | 下载/增量/merged 分区/路径改名 | `工具/` → 读 [`工具/AGENTS.md`](工具/AGENTS.md) |
 | 单个因子算法、筹码、买卖信号组合 | `ZXW因子/` → 先读 [`ZXW因子/AGENTS.md`](ZXW因子/AGENTS.md) 与主生成器的 bundle 注册方式 |
 | 前端展示、K 线交互、API、回测按钮 | `可视化/`（页面目录 + `shared/` + `api_server.py` + 对应 service） |
+| 知识图谱板块/个股建模、新闻事件推断、Neo4j 与 Parquet 存储扩展 | **必须先读** [`NEO4J_AGENT_WORKFLOW.md`](NEO4J_AGENT_WORKFLOW.md)、[`docs/知识图谱板块与个股扩展规范.md`](docs/知识图谱板块与个股扩展规范.md) 和 [`docs/Neo4j知识图谱Agent维护工作流.md`](docs/Neo4j知识图谱Agent维护工作流.md)；可调用 `neo4j-knowledge-graph-maintenance` Skill，再检查 `可视化/知识图谱/`、`可视化/neo4j_graph_service.py`、`可视化/market_data_service.py` 和 `neo4j_local/` |
 | 市场研究集中度 | `可视化/市场研究/` + `market_research_service.py` + `/api/market/research/concentration` |
 | 同花顺板块轮动 | `可视化/板块轮动/` + `market_data_service.py` 的指数/成分接口 |
 | 风格模型有效性 | `可视化/模型有效性/` + `style_monitor_service.py` + `style_monitor_job_service.py` |
@@ -166,6 +167,10 @@ flowchart LR
 | `backtrader/model_registry.py` | 回测模型注册表 → 前端 `GET /api/backtest/models` |
 | `backtrader/settings.py` | 回测公共路径、资金、DuckDB 视图等 |
 | `docs/单板块Codex深度研究运行规范.md` | 单板块独立Codex任务的强制流程、模型/Python职责边界、证据与发布契约 |
+| `docs/共享宏观因素驱动索引.md` | 可跨板块复用的宏观/政策 Driver 共享池清单与复用规则（配合 `neo4j_local/driver_registry.py`） |
+| `docs/知识图谱板块与个股扩展规范.md` | 知识图谱板块/个股扩展的存储分层、节点关系、Parquet 格式、新闻推断、去重、压缩和验证契约 |
+| `docs/Neo4j知识图谱Agent维护工作流.md` | 其他 Agent 联网取证后直接增删改 Neo4j 的操作契约、字段、Cypher、删除保护和交接报告格式 |
+| `NEO4J_AGENT_WORKFLOW.md` | 根目录可发现的 Neo4j Agent 维护说明书入口和快速规则 |
 
 ---
 
@@ -177,6 +182,7 @@ flowchart LR
 4. **`backtrader` 包路径**：向工程目录 `append` sys.path，勿 `insert(0)` 遮蔽 pip 的 `backtrader`（见 `backtrader/readme.txt`）。
 5. **因子列名** 改动需同步：`factor_catalog.json`、`ZXW策略技术因子生成.py`、`market_data_service.py`（若有映射）及相关测试。
 6. **legacy 目录**（上表「历史/实验」）不要自动迁移或删除，除非用户明确要求。
+7. **知识图谱扩展与自动维护**：涉及其他板块或个股的 Neo4j/Parquet/新闻事件研究，开始前必须阅读根目录 `NEO4J_AGENT_WORKFLOW.md`、`docs/知识图谱板块与个股扩展规范.md` 和 `docs/Neo4j知识图谱Agent维护工作流.md`，并按该工作流执行盘点、联网取证、dry-run、参数化写入、物理删除保护和验证；运行时遵循“Neo4j 存语义、Parquet 存时间序列、CSV 仅归档”的分层原则。**板块成分股以同花顺为准**：成分只认同花顺板块导出/成分快照，写 `(:Stock)-[:MEMBER_OF]->(:Sector)`；禁止用手工挑选股票代替成分股全集，`CONTAINS` 只用于规则层标注重点映射。任务完成前必须检查本次工作是否新增或改变了可复用的数据源、存储路径、Parquet schema/分区、节点标签、关系类型、稳定 ID、新闻推断字段、去重规则、压缩备份方式、API 或验证流程；只要任一项发生变化，就必须在同一任务中同步更新相关规范文档，不得只修改代码或只在回复中说明。若规范文档路径或职责发生变化，还必须同步更新本 `AGENTS.md` 的任务路由、关键文件速查和子文档索引。
 
 ---
 

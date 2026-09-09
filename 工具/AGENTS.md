@@ -60,7 +60,7 @@
 | `获得指数日频数据.py` | `get_kline` (one index per call) | Default indices 000001.SH / 399001.SZ → `index_data_daily`. |
 | `获得同花顺板块和成分股.py` | 同花顺年度日线接口 + 客户端名称表 | 881/882/885/886 指数 → `index_data_daily`，并写板块元数据、来源成分和可分析成分快照。 |
 | `获得股票粉丝特征.py` | 东方财富股吧粉丝历史接口 | 本地股票池逐票抓取；只落新/老粉丝占比及其变化四项，按前端契约写入 `signal_daily/factor=*/year=*/month=*/merged.parquet`；`htsc_code + time` 去重。 |
-| `获得股票历史趋势排名.py` | 东方财富股吧历史趋势接口 | `chart2wrap` 对应 `rank/history/year/{SH|SZ}{CODE}.js?type=0`；按股票池增量抓取，失败首轮后重试一次。 |
+| `获得股票历史趋势排名.py` | 东方财富股吧历史趋势接口 | `chart2wrap` 对应 `rank/history/year/{SH|SZ}{CODE}.js?type=0`；按股票池增量抓取，失败首轮后重试一次；默认以本地股票日线最新交易日作为完成目标，可用 `--target-date` 固定截止日、`--factor-ids` 只补指定字段。完成判断严格命中目标交易日，并同时检查当月 `merged.parquet` 与未合并 `part_*.parquet`，不能用未来日期记录代替目标日。 |
 | `增量信号保存.py` | local `part_*.parquet` | Merge under `factor=*/year=*/month=*` → `merged.parquet`; dedupe `time + htsc_code`; **old value wins**. |
 | `各类数据检查.ipynb` | DuckDB | Sanity checks over daily / liquidity / index / signal / adj paths. |
 
@@ -97,6 +97,7 @@ $py = c:\Users\Administrator\Desktop\python_venv\.venv\Scripts\python.exe
 & $py 工具/获得指数日频数据.py --base-dir D:\database\index_data_daily
 & $py 工具/获得同花顺板块和成分股.py --base-dir D:\database\index_data_daily --sector-base-dir D:\database\sector_information
 & $py 工具/获得股票粉丝特征.py --sleep-sec 0.5 --workers 8 --output-dir D:\database\signal_daily
+& $py 工具/获得股票历史趋势排名.py --target-date 2026-08-31 --factor-ids history_rank_change history_rank_change_rank hot_rank_score daily_rank_change hourly_rank_change market_stock_count
 & $py 工具/增量信号保存.py --base-dir D:\database\signal_daily --factor <FACTOR> --year <Y> --month <M>
 ```
 

@@ -1,5 +1,8 @@
 /* 量化因子专属逻辑，在 chart_board_core.js + chart_board_backtest.js 之后加载 */
 
+// 右侧快照依赖因子目录决定分组和核心因子；目录未就绪时不要先画一个临时版本。
+let factorCatalogReady = false;
+
 function loadSignalSlotBindings() {
     const defaults = Object.fromEntries(SIGNAL_TYPE_TOGGLE_SPECS.map((item) => [item.key, ""]));
     try {
@@ -1507,6 +1510,9 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
     if (!isRightPanelSnapshotSurfaceActive()) {
         return;
     }
+    if (!factorCatalogReady) {
+        return;
+    }
     if (currentInterval !== "1day") {
         if (shouldUseBacktestPositionSnapshotPanel()) {
             renderBacktestPositionSnapshotStatus("组合持仓快照仅在 1day 周期显示");
@@ -1857,6 +1863,7 @@ async function backfillSignalsForRange(fromTs, toTs) {
 }
 
 async function loadFactorOptions() {
+    factorCatalogReady = false;
     try {
         setFactorHint("status updated");
         installFactorSnapshotFilterUi();
@@ -1868,6 +1875,7 @@ async function loadFactorOptions() {
         factorLabelMap = catalogPayload.factor_labels && typeof catalogPayload.factor_labels === "object"
             ? catalogPayload.factor_labels
             : {};
+        factorCatalogReady = true;
         const savedFactor = restoreFactorState();
         if (savedFactor && factorNames.includes(savedFactor)) {
             selectedFactorName = savedFactor;
@@ -1915,6 +1923,8 @@ async function loadFactorOptions() {
             );
         }
     } catch (err) {
+        // 目录不可用时允许快照回退到未分组展示，避免页面永远停留在空白状态。
+        factorCatalogReady = true;
         factorNames = [];
         factorGroups = [];
         factorCoreNames = [];
@@ -1926,6 +1936,9 @@ async function loadFactorOptions() {
         setFactorHint("status updated");
         logUiHint(message);
         updateExportFactorOptions();
+        if (currentRightTabName === "量化因子" && Number.isFinite(lastBarTime)) {
+            scheduleFactorSnapshotForRightPanel(lastBarTime, true);
+        }
     }
 }
 

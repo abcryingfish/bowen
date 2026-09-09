@@ -72,6 +72,7 @@ from market_data_service import (
     query_latest_backtest_position_snapshot,
     query_latest_backtest_summary,
     list_market_index_codes,
+    list_sector_catalog,
     list_sector_constituents,
     list_stock_sector_memberships,
     query_index_market_bars,
@@ -81,6 +82,7 @@ from market_data_service import (
     query_market_factor_snapshot,
     query_market_signal,
     query_morph_candlestick_signals,
+    query_peak_valley_events,
     read_backtest_portfolio_attachment_file,
     save_backtest_portfolio_attachment,
     search_market_codes,
@@ -93,6 +95,15 @@ from qmt_company_data_service import (
     query_qmt_company_tables,
 )
 from market_research_service import query_market_research_concentration
+from neo4j_graph_service import (
+    KnowledgeGraphError,
+    KnowledgeGraphQueryError,
+    delete_knowledge_graph_annotation,
+    list_knowledge_graph_annotations,
+    list_knowledge_graph_centers,
+    query_knowledge_graph,
+    save_knowledge_graph_annotation,
+)
 from sector_concentration_service import query_sector_fund_shares
 from sector_model_signal_service import query_sector_model_signal_history, query_sector_model_signals
 from sector_research_service import dashboard as sector_dashboard, list_entities as sector_entities, report as sector_report
@@ -181,7 +192,7 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Neo4j-Password")
 
     def _send_json(self, status: HTTPStatus, payload: dict) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -248,6 +259,18 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK if payload.get("data") else HTTPStatus.NOT_FOUND, payload)
             return
 
+        if parsed.path == "/api/knowledge-graph":
+            self._handle_knowledge_graph(query)
+            return
+
+        if parsed.path == "/api/knowledge-graph/centers":
+            self._handle_knowledge_graph_centers(query)
+            return
+
+        if parsed.path == "/api/knowledge-graph/annotations":
+            self._handle_knowledge_graph_annotations(query)
+            return
+
         if parsed.path == "/api/market/bars":
             self._handle_market_bars(query)
             return
@@ -278,6 +301,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/market/sector-memberships":
             self._handle_sector_memberships(query)
+            return
+
+        if parsed.path == "/api/market/sector-list":
+            self._handle_sector_list(query)
             return
 
         if parsed.path == "/api/market/sector-constituents":
@@ -334,6 +361,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/market/signal":
             self._handle_market_signal(query)
+            return
+
+        if parsed.path == "/api/market/peak-valley-events":
+            self._handle_peak_valley_events(query)
             return
 
         if parsed.path == "/api/market/morph-candlestick":
@@ -449,6 +480,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
             self._handle_watchlist_post()
             return
 
+        if parsed.path == "/api/knowledge-graph/annotations":
+            self._handle_knowledge_graph_annotation_save()
+            return
+
         self._send_json(
             HTTPStatus.NOT_FOUND,
             {
@@ -468,6 +503,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/factor-validation/records":
             query = parse_qs(parsed.query, keep_blank_values=True)
             self._handle_factor_validation_record_delete(query)
+            return
+        if parsed.path == "/api/knowledge-graph/annotations":
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            self._handle_knowledge_graph_annotation_delete(query)
             return
         self._send_json(
             HTTPStatus.NOT_FOUND,
@@ -512,6 +551,82 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         if content_length <= 0:
             return b""
         return self.rfile.read(content_length)
+
+    def _handle_knowledge_graph(self, query: dict[str, list[str]]) -> None:
+        try:
+            payload = query_knowledge_graph(
+                query=self._first_query_value(query, "q"),
+                node_type=self._first_query_value(query, "node_type") or self._first_query_value(query, "type"),
+                focus_id=self._first_query_value(query, "focus_id"),
+                date_from=self._first_query_value(query, "date_from"),
+                date_to=self._first_query_value(query, "date_to"),
+                password=self.headers.get("X-Neo4j-Password"),
+                limit=self._first_query_value(query, "limit"),
+            )
+        except KnowledgeGraphQueryError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "KNOWLEDGE_GRAPH_QUERY_ERROR", "message": "知识图谱查询语句错误，请检查服务端查询逻辑。", "detail": str(exc)}})
+            return
+        except KnowledgeGraphError as exc:
+            auth_error = "Unauthorized" in str(exc) or "authentication failure" in str(exc).lower()
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {
+                    "error": {
+                        "code": "NEO4J_UNAVAILABLE",
+                        "message": "Neo4j 认证失败，请设置正确的 NEO4J_PASSWORD。" if auth_error else "Neo4j 暂时不可用，请检查服务状态和 NEO4J_PASSWORD。",
+                        "detail": str(exc),
+                    }
+                },
+            )
+            return
+        self._send_json(HTTPStatus.OK, payload)
+
+    def _handle_knowledge_graph_centers(self, query: dict[str, list[str]]) -> None:
+        try:
+            payload = list_knowledge_graph_centers(
+                query=self._first_query_value(query, "q"),
+                limit=self._first_query_value(query, "limit"),
+                password=self.headers.get("X-Neo4j-Password"),
+            )
+        except KnowledgeGraphQueryError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "KNOWLEDGE_GRAPH_QUERY_ERROR", "message": "知识图谱查询语句错误，请检查服务端查询逻辑。", "detail": str(exc)}})
+            return
+        except KnowledgeGraphError as exc:
+            auth_error = "Unauthorized" in str(exc) or "authentication failure" in str(exc).lower()
+            self._send_json(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"error": {"code": "NEO4J_UNAVAILABLE", "message": "Neo4j 认证失败，请设置正确的 NEO4J_PASSWORD。" if auth_error else "Neo4j 暂时不可用，请检查服务状态。", "detail": str(exc)}},
+            )
+            return
+        self._send_json(HTTPStatus.OK, payload)
+
+    def _handle_knowledge_graph_annotations(self, query: dict[str, list[str]]) -> None:
+        try:
+            payload = list_knowledge_graph_annotations(self._first_query_value(query, "target_id") or "", self.headers.get("X-Neo4j-Password"))
+            self._send_json(HTTPStatus.OK, payload)
+        except KnowledgeGraphQueryError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except KnowledgeGraphError as exc:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": {"code": "NEO4J_UNAVAILABLE", "message": "Neo4j 暂时不可用", "detail": str(exc)}})
+
+    def _handle_knowledge_graph_annotation_save(self) -> None:
+        try:
+            body = self._read_json_body()
+            payload = save_knowledge_graph_annotation(body.get("target_id"), body.get("label"), body.get("note"), body.get("annotation_id"), self.headers.get("X-Neo4j-Password"))
+            self._send_json(HTTPStatus.OK, payload)
+        except KnowledgeGraphQueryError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except KnowledgeGraphError as exc:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": {"code": "NEO4J_UNAVAILABLE", "message": "Neo4j 暂时不可用", "detail": str(exc)}})
+
+    def _handle_knowledge_graph_annotation_delete(self, query: dict[str, list[str]]) -> None:
+        try:
+            payload = delete_knowledge_graph_annotation(self._first_query_value(query, "annotation_id") or "", self._first_query_value(query, "target_id"), self.headers.get("X-Neo4j-Password"))
+            self._send_json(HTTPStatus.OK, payload)
+        except KnowledgeGraphQueryError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except KnowledgeGraphError as exc:
+            self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": {"code": "NEO4J_UNAVAILABLE", "message": "Neo4j 暂时不可用", "detail": str(exc)}})
 
     def _handle_market_bars(self, query: dict[str, list[str]]) -> None:
         try:
@@ -783,6 +898,26 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}},
             )
+        except MarketDataNotFoundError as exc:
+            self._send_json(
+                HTTPStatus.NOT_FOUND,
+                {"error": {"code": "DATA_NOT_FOUND", "message": str(exc)}},
+            )
+        except MarketDataError as exc:
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": {"code": "MARKET_DATA_ERROR", "message": str(exc)}},
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": {"code": "INTERNAL_ERROR", "message": "服务内部错误", "detail": str(exc)}},
+            )
+
+    def _handle_sector_list(self, query: dict[str, list[str]]) -> None:
+        try:
+            result = list_sector_catalog()
+            self._send_json(HTTPStatus.OK, result)
         except MarketDataNotFoundError as exc:
             self._send_json(
                 HTTPStatus.NOT_FOUND,
@@ -1223,6 +1358,25 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                     }
                 },
             )
+
+    def _handle_peak_valley_events(self, query: dict[str, list[str]]) -> None:
+        try:
+            code = self._first_query_value(query, "code")
+            if not code:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": "缺少code"}})
+                return
+            from_ts = self._first_query_value(query, "from")
+            to_ts = self._first_query_value(query, "to")
+            result = query_peak_valley_events(
+                code=code,
+                from_ts=int(from_ts) if from_ts else None,
+                to_ts=int(to_ts) if to_ts else None,
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except MarketDataNotFoundError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": {"code": "DATA_NOT_FOUND", "message": str(exc)}})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "INTERNAL_ERROR", "message": "服务内部错误", "detail": str(exc)}})
 
     def _handle_morph_candlestick(self, query: dict[str, list[str]]) -> None:
         try:

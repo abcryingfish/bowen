@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>知识图谱</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="knowledge_graph.css?v=20260908-1">
+  <link rel="stylesheet" href="../shared/edge_float.css?v=20260905-2">
+</head>
+<body>
+  <div id="password-gate" class="password-gate" role="dialog" aria-modal="true" aria-labelledby="password-title">
+    <form id="password-form" class="password-dialog">
+      <span class="kg-mark">KG</span>
+      <h2 id="password-title">连接知识图谱</h2>
+      <p>请输入 Neo4j 密码。密码仅在本次页面会话中使用，不会保存。</p>
+      <label for="neo4j-password">Neo4j 密码</label>
+      <input id="neo4j-password" type="password" autocomplete="current-password" required>
+      <div id="password-error" class="password-error" role="alert"></div>
+      <button class="primary-button" type="submit">连接</button>
+    </form>
+  </div>
+  <header class="app-header">
+    <div class="brand-block">
+      <span class="brand-mark">KG</span>
+      <div>
+        <h1>知识图谱</h1>
+        <p id="graph-scope">Neo4j 语义关系视图</p>
+      </div>
+    </div>
+    <div class="graph-stats" aria-live="polite">
+      <span><strong id="node-count">0</strong> 实体</span>
+      <span><strong id="edge-count">0</strong> 关系</span>
+      <span id="connection-state" class="connection-state">连接中</span>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="graph-area" aria-label="知识图谱画布">
+      <div class="toolbar">
+        <div class="toolbar-row primary-controls">
+          <label class="center-control">
+            <span>研究中心</span>
+            <input id="center-input" type="search" maxlength="80" autocomplete="off" aria-autocomplete="list" aria-controls="center-options" placeholder="输入股票代码、名称、首字母或板块">
+            <ul id="center-options" class="center-suggestions" role="listbox" hidden></ul>
+          </label>
+          <button id="center-button" class="primary-button" type="button">展开关联</button>
+          <label class="search-control">
+            <span class="visually-hidden">搜索事件或驱动因素</span>
+            <input id="search-input" type="search" maxlength="80" placeholder="搜索事件、驱动因素，如黄金价格、地缘避险">
+          </label>
+          <button id="search-button" type="button">搜索事件或驱动因素</button>
+          <button id="sector-browse-button" type="button">板块浏览</button>
+        </div>
+        <div class="toolbar-row filter-controls">
+          <select id="type-filter" aria-label="实体类型"><option value="">全部实体类型</option></select>
+          <select id="relation-filter" aria-label="关系类型"><option value="">全部关系类型</option></select>
+          <button id="visibility-button" type="button" aria-expanded="false">显示设置</button>
+          <div id="visibility-panel" class="visibility-panel" hidden></div>
+          <select id="layout-mode" aria-label="图谱布局"><option value="auto">按类型分栏</option><option value="radial">中心发散</option></select>
+          <span class="toolbar-spacer"></span>
+          <button id="preview-button" type="button">全图预览</button>
+          <button id="layout-button" type="button">重新布局</button>
+          <button id="fit-button" type="button">适应画布</button>
+        </div>
+      </div>
+
+      <div id="graph-canvas"></div>
+      <div id="column-headers" class="column-headers" aria-label="实体栏目"></div>
+      <div class="zoom-control" aria-label="缩放画布">
+        <button id="zoom-out-button" class="zoom-button" type="button" title="缩小" aria-label="缩小">−</button>
+        <input id="zoom-slider" type="range" min="12" max="240" value="100" aria-label="缩放比例">
+        <button id="zoom-in-button" class="zoom-button" type="button" title="放大" aria-label="放大">+</button>
+        <output id="zoom-value" for="zoom-slider">100%</output>
+      </div>
+      <div id="loading-state" class="loading-state">正在读取知识图谱…</div>
+      <div id="empty-state" class="empty-state" hidden>没有找到匹配的实体或关系</div>
+      <div id="legend" class="legend" aria-label="实体类型图例"></div>
+      <button id="preview-exit" class="preview-exit" type="button" hidden>撤回</button>
+    </section>
+
+    <aside id="detail-panel" class="detail-panel" aria-label="实体详情">
+      <div id="detail-content" hidden>
+        <div class="detail-heading">
+          <div>
+            <span id="detail-type" class="type-badge"></span>
+            <h2 id="detail-title"></h2>
+            <p id="detail-id"></p>
+          </div>
+          <button id="detail-back" class="icon-button detail-back" type="button" title="返回上一级" aria-label="返回上一级" hidden>←</button>
+          <button id="close-detail" class="icon-button" type="button" title="关闭详情" aria-label="关闭详情">×</button>
+        </div>
+        <div id="detail-actions" class="detail-actions">
+          <button id="expand-button" class="primary-button" type="button">追加展开一跳关系</button>
+        </div>
+        <section id="market-snapshot" class="market-snapshot" hidden aria-live="polite">
+          <div class="market-snapshot-heading">
+            <span>本地 Parquet 最新行情</span>
+            <small id="market-snapshot-date"></small>
+          </div>
+          <div class="market-snapshot-values">
+            <strong id="market-snapshot-close">--</strong>
+            <span id="market-snapshot-change">--</span>
+          </div>
+          <p id="market-snapshot-status"></p>
+        </section>
+        <section id="annotation-editor" class="annotation-editor" aria-labelledby="annotation-title">
+          <div class="annotation-heading">
+            <h3 id="annotation-title">我的标记与笔记</h3>
+            <span id="annotation-status" role="status"></span>
+          </div>
+          <textarea id="annotation-note" maxlength="5000" rows="7" aria-label="我的标记与笔记" placeholder="输入针对这个节点的标记或笔记"></textarea>
+          <div class="annotation-actions">
+            <button id="annotation-delete" class="danger-button" type="button" hidden>删除</button>
+            <button id="annotation-save" class="primary-button" type="button">保存</button>
+          </div>
+        </section>
+        <dl id="property-list" class="property-list"></dl>
+      </div>
+    </aside>
+  </main>
+
+  <div id="edge-float-cluster" class="edge-float-cluster" data-dock="right">
+    <div id="edge-float-hud" class="edge-float-hud" role="note" aria-label="侧边浮标">
+      <canvas id="edge-float-mangekyo-canvas" class="edge-float-mangekyo-canvas" width="600" height="600" aria-hidden="true"></canvas>
+    </div>
+  </div>
+  <div id="edge-float-menu" class="edge-float-menu" role="menu" aria-hidden="true"></div>
+
+  <section id="sector-browser-panel" class="sector-browser-panel" aria-label="同花顺板块浏览" hidden>
+    <header class="sector-browser-header">
+      <div class="sector-browser-title">
+        <span class="sector-browser-mark" aria-hidden="true">板块</span>
+        <div>
+          <h2>同花顺板块浏览</h2>
+          <p class="sector-browser-meta">本地 eligible 成分快照 · <span id="sector-browser-snapshot">—</span></p>
+        </div>
+      </div>
+      <div class="sector-browser-header-actions">
+        <span id="sector-browser-stats" class="sector-browser-stats" aria-live="polite"></span>
+        <button id="sector-browser-close" class="icon-button sector-browser-close-btn" type="button" title="关闭 (Esc)" aria-label="关闭">×</button>
+      </div>
+    </header>
+    <div class="sector-browser-body">
+      <div class="sector-browser-toolbar">
+        <div class="sector-browser-tabs" role="tablist" aria-label="板块级别">
+          <button type="button" role="tab" data-prefix="" class="is-active">全部 <span class="sector-tab-count" data-count-for=""></span></button>
+          <button type="button" role="tab" data-prefix="881">一级行业 <span class="sector-tab-count" data-count-for="881"></span></button>
+          <button type="button" role="tab" data-prefix="882">二级行业 <span class="sector-tab-count" data-count-for="882"></span></button>
+          <button type="button" role="tab" data-prefix="885">概念 <span class="sector-tab-count" data-count-for="885"></span></button>
+          <button type="button" role="tab" data-prefix="886">地域 <span class="sector-tab-count" data-count-for="886"></span></button>
+        </div>
+        <label class="sector-browser-search">
+          <svg class="sector-search-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M11.7 10.3a6 6 0 1 0-1.4 1.4l3 3a1 1 0 0 0 1.4-1.4l-3-3zM2.5 6.5a4 4 0 1 1 8 0 4 4 0 0 1-8 0z"/></svg>
+          <input id="sector-browser-search-input" type="search" maxlength="40" placeholder="搜索板块代码或名称，如 黄金 / 885530" autocomplete="off">
+          <button id="sector-browser-clear" class="sector-search-clear" type="button" title="清空" aria-label="清空" hidden>×</button>
+        </label>
+      </div>
+      <div class="sector-browser-status" id="sector-browser-status" role="status"></div>
+      <div class="sector-browser-layout">
+        <div class="sector-browser-col sector-browser-col-list">
+          <div class="sector-browser-col-head">
+            <span class="sector-browser-col-title">板块列表</span>
+            <span id="sector-browser-list-count" class="sector-browser-col-count"></span>
+          </div>
+          <div class="sector-browser-list-wrap">
+            <ul id="sector-browser-list" class="sector-browser-list" role="listbox"></ul>
+          </div>
+        </div>
+        <div class="sector-browser-col sector-browser-col-detail">
+          <div class="sector-browser-col-head">
+            <span class="sector-browser-col-title">成分股</span>
+            <span id="sector-browser-detail-count" class="sector-browser-col-count"></span>
+          </div>
+          <div class="sector-browser-detail-wrap">
+            <div id="sector-browser-detail" class="sector-browser-detail">
+              <div class="sector-browser-detail-empty">
+                <svg viewBox="0 0 48 48" width="44" height="44" aria-hidden="true"><rect x="6" y="8" width="36" height="32" rx="4" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M6 16h36M14 12v8" stroke="currentColor" stroke-width="2.4"/><path d="M15 28l6-5 5 4 7-8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <p>从左侧选择一个板块，查看它的最新成分股</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <script>window.PAGE_VIEW = "knowledge-graph";</script>
+  <script src="../shared/edge_float_nav.js?v=20260905-2"></script>
+  <script src="../shared/edge_float_mangekyo_canvas.js"></script>
+  <script src="../shared/edge_float_hud.js"></script>
+  <script src="vendor/cytoscape.min.js"></script>
+  <script src="knowledge_graph.js?v=20260908-2"></script>
+  <script src="sector_browser.js?v=20260904-2"></script>
+</body>
+</html>
