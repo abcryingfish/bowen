@@ -200,9 +200,13 @@ def merge_and_write_adj_segments_parquet(
     )
     merged = fix_adj_segment_open_ends_pl(merged, segment_end_cap)
     merged = merged.drop_nulls(subset=["htsc_code", "begin_date", "end_date"])
-    merged = merged.unique(subset=["htsc_code", "begin_date", "end_date", "xdy"], keep="last")
     n_before_collapse = len(merged)
-    merged = collapse_adj_segments_same_begin_pl(merged)
+    # old 在前、从最新 raw 生成的 new_seg 在后。同一事件必须保留新值，
+    # 不能按 end_date 排序取末条：旧末段可能更长，会覆盖已修正的倍率，
+    # 并与后来新增的事件分段重叠。去重前也不能用无序 unique 打乱优先级。
+    merged = merged.unique(
+        subset=["htsc_code", "begin_date"], keep="last", maintain_order=True
+    )
     if len(merged) < n_before_collapse:
         print(f"✓ 已按 (htsc_code, begin_date) 合并重复分段 {n_before_collapse - len(merged)} 行")
     merged = merged.sort(["htsc_code", "begin_date", "end_date"])

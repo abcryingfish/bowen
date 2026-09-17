@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f6ee">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23365c48'/%3E%3Ctext x='10' y='46' font-size='42'%3E🚲%3C/text%3E%3C/svg%3E">
+<title>鹈鹕慢骑俱乐部 · 把今天骑成好天气</title>
+<style>
+:root{--paper:#f7f6ee;--ink:#253f36;--muted:#768277;--green:#365c48;--line:#dce0d4;--accent:#eaa069}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font-family:"Segoe UI","Microsoft YaHei",sans-serif}button,input{font:inherit}button{cursor:pointer;white-space:nowrap;flex-shrink:0}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #dc8654;outline-offset:5px}button{touch-action:manipulation}button:hover{filter:brightness(.95)}
+.wrap{max-width:1280px;margin:auto;padding:0 58px}header{height:100px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line)}.brand{display:flex;align-items:center;gap:12px}.brand svg{width:40px;height:40px}.brand strong{display:block;font-size:17px;letter-spacing:2px}.brand small{display:block;font-size:9px;letter-spacing:3px;margin-top:5px}.topnote{font-size:12px;letter-spacing:2px;display:flex;align-items:center;gap:9px}.dot{height:7px;width:7px;display:inline-block;background:#779c64;border-radius:50%}
+.intro{position:relative;text-align:center;padding:44px 0 30px}.eyebrow{font-size:10px;letter-spacing:4px;color:#748271;font-weight:600}.intro h1{font-family:"Songti SC","SimSun",serif;font-size:clamp(30px,4vw,50px);font-weight:500;letter-spacing:5px;margin:16px 0}.intro h1 em{font-style:normal;color:#709075}.intro p{color:var(--muted);font-size:13px;letter-spacing:2px;margin:0}.stamp{position:absolute;right:10px;top:53px;border:1px solid #a6b69d;border-radius:50%;width:78px;height:78px;display:grid;place-content:center;gap:4px;color:#79906f;transform:rotate(13deg);font-size:10px;letter-spacing:1px}.stamp b{font-family:Georgia,serif;font-size:22px;font-weight:400}
+.scene{position:relative;border-radius:16px;overflow:hidden;background:#e3ebde;border:1px solid #d9e2d4;isolation:isolate}.scene>svg{width:100%;height:auto;display:block}.scene-top{position:absolute;inset:22px 27px auto;display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:1px;z-index:2}.location{background:#f8f9efc9;padding:9px 13px;border-radius:30px;display:flex;align-items:center;gap:7px}.weather{display:flex;gap:9px;align-items:center}.scene-bottom{position:absolute;bottom:20px;left:27px;right:27px;display:flex;justify-content:space-between;font-size:10px;color:#536a53;letter-spacing:2px}.scene-bottom span:last-child{font-family:Georgia,serif;font-style:italic;letter-spacing:.6px;font-size:13px}.bubble{position:absolute;left:61%;top:29%;padding:12px 18px;background:#fffcf0;border-radius:15px 15px 15px 0;box-shadow:0 4px 20px #355d3a0a;font-size:12px;letter-spacing:1px;transform:rotate(-4deg);transition:opacity .2s}.bubble::after{content:"";position:absolute;left:0;bottom:-8px;border-top:10px solid #fffcf0;border-right:10px solid transparent}
+.dashboard{padding:24px 0;display:flex;justify-content:space-between;align-items:center;gap:30px;border-bottom:1px solid var(--line)}.controls{display:flex;gap:10px}.primary,.bell{border:0;border-radius:9px;min-height:46px;padding:0 22px;font-size:13px;letter-spacing:1px;display:flex;align-items:center;justify-content:center;gap:10px}.primary{color:#fffdf0;background:var(--green);min-width:138px}.bell{border:1px solid #d8decf;background:transparent;padding:0 16px}.bell svg{width:17px;height:17px}.speed-control{width:260px}.speed-label{display:flex;justify-content:space-between;font-size:11px;margin-bottom:10px}.speed-label span:last-child{color:var(--muted)}input[type=range]{display:block;width:100%;accent-color:var(--green);height:5px;cursor:pointer}.stats{display:flex;gap:36px}.stat small{display:block;font-size:10px;color:var(--muted);letter-spacing:1px;margin-bottom:5px}.stat strong{font-family:Georgia,serif;font-size:25px;font-weight:400;font-variant-numeric:tabular-nums}.stat strong span{font-family:"Segoe UI",sans-serif;font-size:10px;color:var(--muted);padding-left:5px}.notes{display:flex;align-items:center;justify-content:space-between;padding:22px 0 28px;color:var(--muted);font-size:11px;letter-spacing:1px}.notes p{margin:0}.notes kbd{border:1px solid #d3d9ca;border-radius:4px;padding:2px 7px;font-size:10px}.footer{display:flex;justify-content:space-between;font-size:9px;color:#91998b;letter-spacing:2px;padding-bottom:22px}.flower{color:#b28c51;margin-right:7px;font-size:16px}
+.night .sky{fill:#263f49}.night .sea{fill:#44686b}.night .far-hill{fill:#456461}.night .near-hill{fill:#537365}.night .sun{fill:#f6efd0}.night .sun-ray{opacity:0}.night .cloud{opacity:.3}.night .weather,.night .scene-bottom{color:#f4f0d5}.theme{border:0;background:transparent;color:inherit;display:flex;align-items:center;gap:8px;font-size:11px;padding:8px;border-radius:8px}.sky,.sea,.far-hill,.near-hill,.sun{transition:fill 1s}.cloud{fill:#f9faee}.ink-line{stroke:#304a41;stroke-linecap:round;stroke-linejoin:round}
+@media(min-width:1500px){.wrap{max-width:1400px}.intro{padding-top:50px;padding-bottom:36px}}
+@media(max-width:900px){.wrap{padding:0 28px}.stamp{display:none}.dashboard{gap:20px;flex-wrap:wrap}.speed-control{flex:1;min-width:160px}.stats{gap:24px}.stat strong{font-size:22px}.intro{padding-top:32px}.scene-top{inset:15px 18px auto}.scene-bottom{bottom:14px;left:18px;right:18px}}
+@media(max-width:600px){.wrap{padding:0 18px}header{height:78px}.brand strong{font-size:14px}.brand small{font-size:8px;letter-spacing:2px}.topnote{font-size:0;gap:0}.topnote .dot{width:8px;height:8px}.intro{padding:28px 0 24px}.intro h1{font-size:29px;letter-spacing:2px}.intro p{font-size:11px;letter-spacing:1px}.eyebrow{font-size:8px;letter-spacing:3px}.scene>svg{width:160%;max-width:none;margin-left:-30%}.scene-top{font-size:9px;inset:12px 12px auto}.location{padding:7px 10px}.weather{gap:2px}.theme{font-size:10px;padding:6px}.bubble{left:59%;top:28%;font-size:10px;padding:9px 11px}.scene-bottom{font-size:8px;left:13px;right:13px;letter-spacing:1px;bottom:12px}.scene-bottom span:last-child{font-size:10px}.dashboard{padding:19px 0;gap:23px 16px}.controls{flex:1}.primary{min-width:126px;padding:0 16px}.bell{padding:0 13px}.speed-control{width:auto;min-width:100px;flex:1}.stats{width:100%;justify-content:space-between;gap:10px}.stat{min-width:75px}.stat strong{font-size:26px}.notes{font-size:10px;line-height:1.9;align-items:flex-start;gap:10px;padding:18px 0}.notes p:last-child{display:none}.footer{font-size:8px;letter-spacing:1px}.footer span:last-child{display:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header><div class="brand"><svg viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="14" fill="#e9ecdf"/><path d="M10 32c11 6 20 0 19-11-1-6 2-9 6-8 4 2 3 7-1 8l-1 7c-1 10-16 13-23 4Z" fill="#fffdf3" stroke="#365c48" stroke-width="1.5"/><path d="M35 16l10 6-12 1Z" fill="#e7aa67"/><circle cx="34" cy="16" r="1" fill="#365c48"/><path d="M13 29q7 6 12-2" fill="none" stroke="#365c48" stroke-width="1.5"/></svg><div><strong>鹈鹕慢骑俱乐部</strong><small>PELICAN CYCLING CLUB</small></div></div><div class="topnote"><i class="dot"></i> 今日宜 · 出门吹风</div></header>
+<main>
+<section class="intro"><div class="eyebrow">A LITTLE RIDE, A LITTLE JOY</div><h1>慢慢骑，<em>好风景不着急。</em></h1><p>跟着鹈鹕去兜风，把今天骑成好天气。</p><div class="stamp"><span>TAKE IT</span><b>slow</b><span>慢一点，也很好</span></div></section>
+<section class="scene" aria-label="鹈鹕在海边骑自行车的动态插画">
+<div class="scene-top"><span class="location"><span aria-hidden="true">⌖</span> 海风小径 · 沿海公路</span><div class="weather"><span id="weatherText">微风 24°</span><button class="theme" id="theme" aria-label="切换到夜晚" title="切换昼夜">☼ <span id="themeText">晴天</span></button></div></div>
+<svg viewBox="0 0 1160 490" role="img" aria-labelledby="scene-title scene-desc">
+<title id="scene-title">一只系着绿围巾的白鹈鹕骑着橘色自行车</title><desc id="scene-desc">海边的小路上，车轮旋转，鹈鹕踩着踏板，远处有太阳、海浪和绿色山丘。</desc>
+<defs><pattern id="grain" width="7" height="7" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r=".55" fill="#385540" opacity=".055"/><circle cx="5" cy="4" r=".4" fill="#385540" opacity=".04"/></pattern><g id="cloud"><path d="M0 16c4-12 16-15 25-7 2-22 35-25 42-3 15-8 30 1 31 12H0Z"/></g><g id="grass" fill="none" stroke="#68816b" stroke-width="2" stroke-linecap="round"><path d="M0 0l-4-12M0 0l6-8M0 0l0-17"/></g><g id="wheel"><circle r="66" fill="#f4f1df" stroke="#304a41" stroke-width="7"/><circle r="57" fill="none" stroke="#a5b3a0" stroke-width="1.5"/><g stroke="#91a391" stroke-width="1.4"><path d="M-57 0H57M0-57V57M-40-40L40 40M-40 40L40-40M-53-22L53 22M-22-53L22 53M-53 22L53-22M-22 53L22-53"/></g><circle r="6" fill="#304a41"/></g></defs>
+<path class="sky" fill="#e3ebde" d="M0 0H1160V490H0Z"/>
+<g class="sun-ray" stroke="#f4d48a" stroke-width="1.5"><path d="M879 62V51M879 165V154M827 108H816M942 108H931M842 72l-8-8M916 145l8 8M842 145l-8 8M916 72l8-8"/></g><circle class="sun" cx="879" cy="108" r="36" fill="#f4d48a"/>
+<g class="cloud"><use href="#cloud" x="132" y="103"/><use href="#cloud" x="671" y="58" transform="translate(150 20) scale(.8)"/><use href="#cloud" x="1023" y="177" transform="translate(200 45) scale(.8)"/></g>
+<g fill="none" stroke="#718773" stroke-width="2" stroke-linecap="round"><path d="M723 151q7-7 14 0 7-7 14 0M763 130q5-5 10 0 5-5 10 0M282 83q5-5 10 0 5-5 10 0"/></g>
+<path class="sea" d="M0 258Q340 240 570 256T1160 240V374H0Z" fill="#b4cdc2"/>
+<g stroke="#e7eee0" stroke-width="2" stroke-linecap="round" opacity=".7"><path d="M776 287h82m26 0h18m-62 25h104m-725-37h65m-54 23h35m624 40h62m-810-8h43m908-53h65"/></g>
+<path class="far-hill" d="M0 205Q115 156 258 247Q355 302 515 286Q623 277 689 304L1160 330V393H0Z" fill="#a2b798"/>
+<path class="near-hill" d="M0 310Q137 280 257 321T520 341Q691 362 870 316T1160 309V423H0Z" fill="#819c79"/>
+<g transform="translate(991 245)"><path d="M0 0h20v69H0Z" fill="#f6f1dc"/><path d="M-4 0h28L10-13Z" fill="#b97955"/><path d="M7 9h6v10H7Z" fill="#607d71"/><path d="M-2 25h24v6H-2Z" fill="#b97955"/></g>
+<path d="M0 365Q273 346 493 371T1160 355V490H0Z" fill="#d1d8b7"/>
+<path d="M0 404Q330 383 610 402T1160 390V452Q892 466 589 449T0 453Z" fill="#efead9"/>
+<path d="M0 451Q325 435 590 449T1160 452" fill="none" stroke="#c4caaa" stroke-width="2"/>
+<g id="roadMarks" fill="none" stroke="#d1cbb5" stroke-width="2" stroke-linecap="round"></g>
+<g id="plants"></g>
+<ellipse cx="563" cy="408" rx="183" ry="12" fill="#8a9473" opacity=".18"/>
+<g id="rider">
+<g transform="translate(441 337)"><g id="rearWheel"><use href="#wheel"/></g></g><g transform="translate(673 337)"><g id="frontWheel"><use href="#wheel"/></g></g>
+<path d="M434 261q-56 5-64 61M680 262q54 8 64 59" fill="none" stroke="#768e75" stroke-width="5" stroke-linecap="round"/>
+<g fill="none" stroke="#cd7854" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"><path d="M441 337l68-112 49 112H441l176-112H509M558 337l66-99M608 202l65 135"/></g>
+<path d="M509 225l-7-23M608 203l-9-29 20-8q17-4 20 10" fill="none" stroke="#304a41" stroke-width="6" stroke-linecap="round"/>
+<path d="M482 201h39q7 0 5-6l-40-4q-10 1-4 10" fill="#304a41"/>
+<circle cx="558" cy="337" r="15" fill="#f0e5cf" stroke="#304a41" stroke-width="3"/>
+<path id="farLeg" d="M510 220L552 267 538 315" fill="none" stroke="#c58b48" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="farFoot" d="M527 315h22" stroke="#c58b48" stroke-width="9" stroke-linecap="round"/>
+<g id="bird">
+<path d="M469 190l-52-27 24 45-27-7q25 40 64 31Z" fill="#f4f3e7" class="ink-line" stroke-width="2.5"/>
+<path d="M450 175q28-22 54-11 29 7 35-35l1-34q-1-34 29-38 37-1 37 31 0 23-20 31l-9 52q-4 55-58 62-52 4-69-27-9-16 0-31Z" fill="#fffdf2" class="ink-line" stroke-width="2.5"/>
+<path d="M477 185q23-12 51 3-6 31-37 23l-21-13" fill="#e5e9dd" stroke="#a6b4a0" stroke-width="2" stroke-linecap="round"/>
+<path d="M593 87l107 14q-5 10-28 13l-78 6q-17-8-1-33Z" fill="#edb66a" class="ink-line" stroke-width="2"/>
+<path d="M594 99l106 2q-30 46-72 45-35-2-34-47Z" fill="#f0cc87" class="ink-line" stroke-width="2"/><path d="M595 99l105 2" stroke="#ba8850" stroke-width="1.5"/>
+<circle cx="582" cy="84" r="4" fill="#304a41"/><circle cx="583" cy="83" r="1" fill="#fff"/><path d="M575 71q7-4 12 0" fill="none" stroke="#304a41" stroke-width="2" stroke-linecap="round"/>
+<ellipse cx="577" cy="100" rx="7" ry="4" fill="#ecc5ae" opacity=".7"/>
+<path d="M540 124q19 13 44 2l-3 16q-28 12-44-3Z" fill="#527a5b"/><path id="scarf" d="M545 134q-35-12-61 0l9 10-10 9q37-12 64-9Z" fill="#527a5b"/><path d="M490 137l5 10m4-12 5 10" stroke="#9eae77" stroke-width="2"/>
+<path d="M533 170q24 12 37 22l49-18" fill="none" stroke="#304a41" stroke-width="19" stroke-linecap="round"/><path d="M533 169q24 12 37 22l49-18" fill="none" stroke="#f4f3e7" stroke-width="15" stroke-linecap="round"/>
+</g>
+<path id="nearLeg" d="M510 222L544 272 578 359" fill="none" stroke="#dfa153" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="crank" d="M538 315L578 359" stroke="#304a41" stroke-width="4"/>
+<path id="nearFoot" d="M569 359h25l-8-5" fill="none" stroke="#dfa153" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+<path id="nearPedal" d="M567 366h29" stroke="#304a41" stroke-width="5" stroke-linecap="round"/>
+<circle cx="558" cy="337" r="5" fill="#304a41"/>
+</g>
+<g fill="none" stroke="#819579" stroke-width="2" stroke-linecap="round"><path d="M363 185h-33m25 14h-43m51 18h-23"/></g>
+<path fill="url(#grain)" d="M0 0H1160V490H0Z" pointer-events="none"/>
+</svg>
+<div class="bubble" id="bubble" role="status">今天也要快乐兜风！</div><div class="scene-bottom"><span id="rideStatus">● 正在收集沿途的好心情</span><span>Life is better on two wheels.</span></div>
+</section>
+<section class="dashboard" aria-label="骑行控制面板">
+<div class="controls"><button class="primary" id="toggle" aria-pressed="false"><span id="toggleIcon" aria-hidden="true">Ⅱ</span><span id="toggleText">休息一下</span></button><button class="bell" id="bell" aria-label="按响车铃" title="按响车铃（B）"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M5 16h14l-2-3V9a5 5 0 0 0-10 0v4l-2 3ZM10 20h4M12 2v2"/></svg>叮铃</button></div>
+<div class="speed-control"><label class="speed-label" for="speed"><span>骑行节奏</span><span id="pace">悠哉悠哉</span></label><input id="speed" type="range" min="4" max="30" value="12" step="1" aria-valuetext="12 千米每小时"></div>
+<div class="stats"><div class="stat"><small>当前时速</small><strong id="speedValue">12<span>km/h</span></strong></div><div class="stat"><small>快乐里程</small><strong id="distance">0.00<span>km</span></strong></div><div class="stat"><small>骑行时间</small><strong id="elapsed">00:00</strong></div></div>
+</section>
+<div class="notes"><p><span class="flower">✳</span>没有目的地也没关系，风会告诉你往哪儿去。</p><p><kbd>空格</kbd> 暂停 / 继续 · <kbd>B</kbd> 按响车铃</p></div>
+</main><footer class="footer"><span>EST. 2026 · 为无所事事的美好时光而骑</span><span>少一点匆忙，多一点海风。 ↗</span></footer>
+</div>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const scene = document.querySelector('.scene');
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let paused = reducedMotion.matches, speed = 12, phase = 0, travel = 0, distance = 0, elapsed = 0, last = null, lastDisplay = -1, bubbleTimer, audio;
+  const ns = 'http://www.w3.org/2000/svg';
+  const marks = Array.from({length: 12}, (_, i) => {
+    const line = document.createElementNS(ns, 'path');
+    line.setAttribute('d', 'M0 0h36'); $('roadMarks').append(line); return {node:line, x:i*115, y:421+(i%3)*5};
+  });
+  const plants = Array.from({length: 14}, (_, i) => {
+    const plant = document.createElementNS(ns, 'use');
+    plant.setAttribute('href', '#grass'); $('plants').append(plant); return {node:plant, x:i*100, y:i%2 ? 473 : 385, scale:.6+(i%3)*.2};
+  });
+  function message(text) {
+    clearTimeout(bubbleTimer); $('bubble').textContent = text; $('bubble').style.opacity = '1';
+    bubbleTimer = setTimeout(() => {$('bubble').style.opacity = '0';}, 3500);
+  }
+  function syncPause() {
+    $('toggleIcon').textContent = paused ? '▷' : 'Ⅱ'; $('toggleText').textContent = paused ? '继续兜风' : '休息一下';
+    $('toggle').setAttribute('aria-pressed', String(paused));
+    $('rideStatus').textContent = paused ? '○ 休息片刻，看看海' : '● 正在收集沿途的好心情';
+    $('speedValue').innerHTML = `${paused ? 0 : speed}<span>km/h</span>`;
+  }
+  $('toggle').addEventListener('click', () => {paused = !paused; syncPause(); message(paused ? '歇歇脚，海风刚刚好。' : '出发！下一站，好心情。');});
+  $('speed').addEventListener('input', event => {
+    speed = Number(event.target.value); event.target.setAttribute('aria-valuetext', `${speed} 千米每小时`);
+    $('pace').textContent = speed < 10 ? '慢慢看风景' : speed < 19 ? '悠哉悠哉' : speed < 26 ? '迎着风前进' : '快乐加速中'; syncPause();
+  });
+  $('theme').addEventListener('click', () => {
+    const night = scene.classList.toggle('night'); $('themeText').textContent = night ? '月夜' : '晴天';
+    $('weatherText').textContent = night ? '晚风 19°' : '微风 24°';
+    $('theme').setAttribute('aria-label', night ? '切换到白天' : '切换到夜晚'); message(night ? '把月光装进车筐。' : '今天的阳光，刚刚好。');
+  });
+  $('bell').addEventListener('click', async () => {
+    message('叮铃铃～ 快乐借过！');
+    try {
+      const Audio = window.AudioContext || window.webkitAudioContext; if (!Audio) return;
+      audio ||= new Audio(); if (audio.state === 'suspended') await audio.resume();
+      [0, .15].forEach(delay => {
+        const oscillator = audio.createOscillator(), gain = audio.createGain(), start = audio.currentTime + delay;
+        oscillator.type = 'sine'; oscillator.frequency.setValueAtTime(1760, start); oscillator.frequency.exponentialRampToValueAtTime(1320, start+.5);
+        gain.gain.setValueAtTime(0, start); gain.gain.linearRampToValueAtTime(.14, start+.008); gain.gain.exponentialRampToValueAtTime(.001, start+.6);
+        oscillator.connect(gain); gain.connect(audio.destination); oscillator.start(start); oscillator.stop(start+.65);
+        oscillator.onended = () => {oscillator.disconnect(); gain.disconnect();};
+      });
+    } catch { message('叮铃铃～ 快乐借过！（当前无法播放声音）'); }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.repeat || event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input,button,textarea,select,[contenteditable]')) return;
+    if (event.code === 'Space') {event.preventDefault(); $('toggle').click();}
+    if (event.code === 'KeyB') $('bell').click();
+  });
+  document.addEventListener('visibilitychange', () => {last = null;});
+  reducedMotion.addEventListener('change', event => {if (event.matches) {paused = true; syncPause();}});
+  function frame(now) {
+    const dt = last === null ? 0 : Math.min((now-last)/1000, .1); last = now;
+    if (!paused && !document.hidden) {elapsed += dt; distance += speed*dt/3600; phase = (phase + dt*speed*.42) % (Math.PI*2); travel = (travel + dt*speed*5) % 96600;}
+    const degrees = phase*180/Math.PI;
+    $('rearWheel').setAttribute('transform', `rotate(${degrees})`); $('frontWheel').setAttribute('transform', `rotate(${degrees})`);
+    const x = 558+27*Math.cos(phase), y = 337+27*Math.sin(phase), fx = 1116-x, fy = 674-y;
+    $('nearLeg').setAttribute('d', `M510 222 Q505 261 544 276 L${x} ${y}`);
+    $('farLeg').setAttribute('d', `M510 222 Q553 241 566 276 L${fx} ${fy}`);
+    $('nearFoot').setAttribute('d', `M${x-8} ${y}h25l-7-5`); $('farFoot').setAttribute('d', `M${fx-8} ${fy}h23`);
+    $('nearPedal').setAttribute('d', `M${x-10} ${y+6}h29`); $('crank').setAttribute('d', `M${fx} ${fy}L${x} ${y}`);
+    $('bird').setAttribute('transform', `translate(0 ${Math.sin(phase*2)*1.4})`);
+    $('scarf').setAttribute('transform', `rotate(${Math.sin(phase*2)*3} 545 134)`);
+    marks.forEach(item => item.node.setAttribute('transform', `translate(${((item.x-travel)%1380+1380)%1380-100} ${item.y})`));
+    plants.forEach(item => item.node.setAttribute('transform', `translate(${((item.x-travel)%1400+1400)%1400-100} ${item.y}) scale(${item.scale})`));
+    if (Math.floor(elapsed) !== lastDisplay) {
+      lastDisplay = Math.floor(elapsed); $('distance').innerHTML = `${distance.toFixed(2)}<span>km</span>`;
+      $('elapsed').textContent = `${String(Math.floor(elapsed/60)).padStart(2,'0')}:${String(Math.floor(elapsed%60)).padStart(2,'0')}`;
+    }
+    requestAnimationFrame(frame);
+  }
+  syncPause(); requestAnimationFrame(frame);
+  message(paused ? '准备好了，就出发吧。' : '今天也要快乐兜风！');
+})();
+</script>
+</body>
+</html>

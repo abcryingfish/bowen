@@ -8,7 +8,9 @@ const visualDir = String.fromCodePoint(0x53ef, 0x89c6, 0x5316);
 const validityDir = String.fromCodePoint(0x6a21, 0x578b, 0x6709, 0x6548, 0x6027);
 const script = fs.readFileSync(path.join(root, visualDir, validityDir, "model_validity.js"), "utf8");
 const context = {
-    window: { STYLE_MONITOR_API_BASE: "http://127.0.0.1:8000", addEventListener() {} },
+    URL,
+    URLSearchParams,
+    window: { location: { search: "" }, STYLE_MONITOR_API_BASE: "http://127.0.0.1:8000", addEventListener() {} },
     document: { readyState: "loading", addEventListener() {} },
     fetch() {},
 };

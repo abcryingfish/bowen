@@ -1,0 +1,92 @@
+Neo4j 知识图谱 Agent 文件路径清单
+================================
+
+用途：把这份 TXT 直接复制给其他 Agent，告诉它处理本项目 Neo4j 知识图谱时需要读取哪些文件。
+
+一、必读文件
+------------
+
+1. C:\Users\Administrator\Desktop\python_venv\AGENTS.md
+2. C:\Users\Administrator\Desktop\python_venv\NEO4J_AGENT_WORKFLOW.md
+3. C:\Users\Administrator\Desktop\python_venv\docs\Neo4j知识图谱Agent维护工作流.md
+4. C:\Users\Administrator\Desktop\python_venv\docs\知识图谱板块与个股扩展规范.md
+5. D:\CodexHome\skills\neo4j-knowledge-graph-maintenance\SKILL.md
+
+二、Neo4j 数据增删改脚本
+------------------------
+
+1. C:\Users\Administrator\Desktop\python_venv\neo4j_local\ingest_news_events.py
+   联网新闻、来源、事件增量写入。
+
+2. C:\Users\Administrator\Desktop\python_venv\neo4j_local\consolidate_events_by_theme.py
+   主题级事件去重和合并。
+
+3. C:\Users\Administrator\Desktop\python_venv\neo4j_local\curate_pork_event_driver_labels.py
+   猪肉板块事件原因概括和短标签整理。
+
+4. C:\Users\Administrator\Desktop\python_venv\neo4j_local\standardize_graph_after_timeline_cleanup.py
+   图谱结构标准化和旧时间轴数据清理。
+
+5. C:\Users\Administrator\Desktop\python_venv\neo4j_local\test_pork_graph_storage_contract.py
+   Neo4j/Parquet 存储结构测试。
+
+6. C:\Users\Administrator\Desktop\python_venv\neo4j_local\README.md
+   Neo4j 本地目录和脚本说明。
+
+三、API 和前端读取代码
+----------------------
+
+只有需要检查网页显示时才需要读取：
+
+1. C:\Users\Administrator\Desktop\python_venv\可视化\neo4j_graph_service.py
+2. C:\Users\Administrator\Desktop\python_venv\可视化\api_server.py
+3. C:\Users\Administrator\Desktop\python_venv\可视化\market_data_service.py
+4. C:\Users\Administrator\Desktop\python_venv\可视化\知识图谱\index.html
+5. C:\Users\Administrator\Desktop\python_venv\可视化\知识图谱\knowledge_graph.js
+6. C:\Users\Administrator\Desktop\python_venv\可视化\知识图谱\knowledge_graph.css
+
+四、数据位置
+------------
+
+Neo4j 连接地址：bolt://127.0.0.1:7687
+Neo4j 用户：neo4j
+Neo4j 密码：只能从环境变量 NEO4J_PASSWORD 或当前会话读取，不得写入文件。
+
+股票日线：D:\database\stock_basic_data_daily
+板块/指数日线：D:\database\index_data_daily
+知识图谱时间序列：D:\database\knowledge_graph_timeseries
+新闻证据正文：D:\database\sector_information\evidence_content
+换手率：D:\database\qmt_turnover_data
+估值：D:\database\qmt_company_data
+复权数据：D:\database\stock_adj_daily
+
+五、发送给其他 Agent 的提示词
+------------------------------
+
+请先读取项目根目录：
+C:\Users\Administrator\Desktop\python_venv\NEO4J_AGENT_WORKFLOW.md
+
+然后读取：
+C:\Users\Administrator\Desktop\python_venv\AGENTS.md
+C:\Users\Administrator\Desktop\python_venv\docs\Neo4j知识图谱Agent维护工作流.md
+C:\Users\Administrator\Desktop\python_venv\docs\知识图谱板块与个股扩展规范.md
+
+如果支持 Codex Skill，请调用：
+D:\CodexHome\skills\neo4j-knowledge-graph-maintenance\SKILL.md
+
+任务涉及联网研究时，必须保留来源正文或摘要、发布时间、URL、content_hash 和抓取状态。
+任务涉及 Neo4j 修改时，必须先盘点，再 dry-run，然后使用参数化 Cypher 写入。
+物理删除只能针对明确的 graph_id 执行 DETACH DELETE。
+完成后必须报告节点/关系前后数量、真实与推断数据、demo/approximate/pending 数据、失败来源和验证结果。
+
+六、重要规则
+------------
+
+Neo4j 保存语义节点和关系；Parquet 保存行情、指标等时间序列。
+CSV/JSON 只用于审计、迁移或用户明确要求，不作为 API 运行依赖。
+搜索摘要、标题猜测、合成价格和无法核验的数据不得当作真实事实。
+Event 使用简短的 driver_label；ImpactClaim 使用 claim_label；原始标题和证据不能丢失。
+删除前必须列出精确 graph_id、标签、关系和数量，禁止无条件清空标签。
+板块成分股以同花顺为准：只有同花顺板块导出或成分快照能作为成分来源，
+写入 (Stock)-[:MEMBER_OF]->(Sector) 关系。禁止用手工挑选股票代替成分股全集。
+(Sector)-[:CONTAINS]->(Stock) 只用于规则层标注重点映射，不代表成分股全集。

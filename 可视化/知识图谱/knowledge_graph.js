@@ -1004,7 +1004,8 @@
 
   async function loadGraph({ query = "", focusId = "", append = false, nodeType = "" } = {}) {
     state.graphRequest?.abort();
-    state.graphRequest = new AbortController();
+    const request = new AbortController();
+    state.graphRequest = request;
     elements.loading.hidden = false;
     elements.empty.hidden = true;
     elements.connection.textContent = "连接中";
@@ -1015,8 +1016,9 @@
     if (focusId) params.set("focus_id", focusId);
     if (nodeType) params.set("node_type", nodeType);
     try {
-      const response = await fetch(`${apiBase()}/api/knowledge-graph?${params}`, { headers: { "X-Neo4j-Password": state.password }, signal: state.graphRequest.signal });
+      const response = await fetch(`${apiBase()}/api/knowledge-graph?${params}`, { headers: { "X-Neo4j-Password": state.password }, signal: request.signal });
       const payload = await response.json();
+      if (request !== state.graphRequest || request.signal.aborted) return;
       if (!response.ok) throw new Error(payload?.error?.message || `请求失败 (${response.status})`);
       state.focusId = focusId;
       state.currentQuery = query;
@@ -1033,9 +1035,12 @@
       } else {
         elements.empty.hidden = true;
       }
-      if (state.password && elements.passwordGate?.isConnected) elements.passwordGate.remove();
+      if (state.password) {
+        elements.passwordGate.hidden = true;
+        elements.passwordInput.value = "";
+      }
     } catch (error) {
-      if (error.name === "AbortError") return;
+      if (request !== state.graphRequest || error.name === "AbortError") return;
       if (state.cy) state.cy.destroy();
       state.cy = null;
       elements.nodeCount.textContent = "0"; elements.edgeCount.textContent = "0";
@@ -1043,13 +1048,13 @@
       elements.connection.className = "connection-state error";
       elements.empty.textContent = error.message || "知识图谱读取失败";
       elements.empty.hidden = false;
-      if (/认证失败|Unauthorized|authentication/i.test(error.message || "")) {
+      if (/认证失败|Unauthorized|authentication|401/i.test(error.message || "")) {
         elements.passwordError.textContent = "密码错误，请重新输入。";
         elements.passwordGate.hidden = false;
         elements.passwordInput.focus();
       }
     } finally {
-      elements.loading.hidden = true;
+      if (request === state.graphRequest) elements.loading.hidden = true;
     }
   }
 

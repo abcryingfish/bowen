@@ -239,7 +239,37 @@ if (PAGE_BOOT.allowYkrsCurve) {
 }
 
 const API_BASE_URL = resolveApiBaseUrl();
+// 分钟级行情需要快速轮询；页面隐藏或非交易时段会自动暂停。
 const AUTO_REFRESH_SECONDS = 4;
+const MARKET_SESSION_START_MINUTES = 9 * 60 + 15;
+const MARKET_SESSION_END_MINUTES = 15 * 60 + 5;
+let lastRefreshError = "";
+let lastRefreshSuccessAt = null;
+
+function isMarketSessionOpen() {
+    const now = new Date();
+    const day = now.getDay();
+    if (day === 0 || day === 6) return false;
+    const minutes = now.getHours() * 60 + now.getMinutes();
+    return minutes >= MARKET_SESSION_START_MINUTES && minutes <= MARKET_SESSION_END_MINUTES;
+}
+
+function reportRefreshStatus(error = null) {
+    lastRefreshError = error ? String(error.message || error) : "";
+    if (!error) lastRefreshSuccessAt = new Date();
+    const el = document.getElementById("refresh-status");
+    if (!el) return;
+    el.textContent = error
+        ? `行情刷新失败：${lastRefreshError}；上次成功：${lastRefreshSuccessAt ? lastRefreshSuccessAt.toLocaleTimeString("zh-CN", { hour12: false }) : "尚无"}（点击重试）`
+        : `行情读取成功 ${lastRefreshSuccessAt.toLocaleTimeString("zh-CN", { hour12: false })}`;
+    el.classList.toggle("error", Boolean(error));
+    const latestBar = barsCache[barsCache.length - 1];
+    const latestTime = latestBar && Number(latestBar.time);
+    const dataTime = Number.isFinite(latestTime) && latestTime > 0
+        ? formatLocalDateTime(latestTime)
+        : "暂无数据";
+    el.title = `最新 K 线时间：${dataTime}。显示时刻为最近成功读取时间；点击重新读取行情。`;
+}
 /** 时间轴左右拖动不超出首末 K 线，中间无数据区间仍可见。 */
 const TIME_SCALE_DATA_CLAMP = {
     fixLeftEdge: true,
@@ -2490,7 +2520,7 @@ function updateSignalCaptionFromCrosshair(param) {
         return;
     }
     if (!param || param.time === undefined || !param.seriesData) {
-        signalCaptionOhlcv.textContent = "O: -- H: -- L: -- C: -- V: -- 娑ㄨ穼骞? --";
+        signalCaptionOhlcv.textContent = "O: -- H: -- L: -- C: -- V: -- 涨跌幅: --";
         return;
     }
     const candle = param.seriesData.get(candlestickSeries);
@@ -2504,11 +2534,11 @@ function updateSignalCaptionFromCrosshair(param) {
             `L: ${formatCaptionPrice(close)} ` +
             `C: ${formatCaptionPrice(close)} ` +
             "V: 0 " +
-            "娑ㄨ穼骞? --";
+            "涨跌幅: --";
         return;
     }
     if (!candle || typeof candle !== "object") {
-        signalCaptionOhlcv.textContent = "O: -- H: -- L: -- C: -- V: -- 娑ㄨ穼骞? --";
+        signalCaptionOhlcv.textContent = "O: -- H: -- L: -- C: -- V: -- 涨跌幅: --";
         return;
     }
     const open = Number(candle.open);
@@ -2522,7 +2552,7 @@ function updateSignalCaptionFromCrosshair(param) {
         `L: ${formatCaptionPrice(low)} ` +
         `C: ${formatCaptionPrice(close)} ` +
         `V: ${formatCaptionVolume(vol)} ` +
-        `娑ㄨ穼骞? ${formatCaptionPct(calcDailyChangePctByChartTime(param.time, close))}`;
+        `涨跌幅: ${formatCaptionPct(calcDailyChangePctByChartTime(param.time, close))}`;
 }
 
 function normalizeTimeToSeconds(timeValue) {
@@ -3040,7 +3070,7 @@ function applyKeyboardCrosshairAtIndex(index, options = {}) {
             `L: ${formatCaptionPrice(low)} ` +
             `C: ${formatCaptionPrice(close)} ` +
             `V: ${formatCaptionVolume(vol)} ` +
-            `娑ㄨ穼骞? ${formatCaptionPct(calcDailyChangePctByBarIndex(index, close))}`;
+            `涨跌幅: ${formatCaptionPct(calcDailyChangePctByBarIndex(index, close))}`;
     }
     const sigVal = getSignalValueByTime(tChart);
     reapplyingKeyboardCrosshair = true;
@@ -4147,10 +4177,12 @@ function initResizableLayout() {
 
 function setConnectedStatus() {
     refreshFailed = false;
+    reportRefreshStatus();
 }
 
 function setBrokenStatus(message) {
     refreshFailed = true;
+    reportRefreshStatus(message);
     logUiHint(`自动刷新失败（断流）: ${message}`);
 }
 
@@ -4213,7 +4245,7 @@ async function fetchBars(code, fromTs, toTs, lastSeenBarTime = null, options = {
 async function fetchFactorNames() {
     const params = new URLSearchParams({ interval: "1day", refresh: "1" });
     const url = `${API_BASE_URL}/api/market/factors?${params.toString()}`;
-    const resp = await fetch(url, { method: "GET", cache: "no-store" });
+    const resp = await fetch(url, { method: "GET", cache: "default" });
     const body = await resp.json();
     if (!resp.ok) {
         const message = body && body.error && body.error.message ? body.error.message : "因子列表获取失败";
@@ -5396,6 +5428,8 @@ async function refreshBars(isInitialLoad = false) {
         } else {
             mergeBars(incoming, { trimSide: isInitialLoad ? "latest" : (hasNewData ? "latest" : "oldest") });
         }
+        // K 线载入即更新时间，避免等待因子、叠加指标等附加请求。
+        setConnectedStatus();
         if (isInitialLoad) {
             benchmarkBarsCache = [];
             indexOverlayBarsCache = [];
@@ -5438,7 +5472,6 @@ async function refreshBars(isInitialLoad = false) {
             runBackgroundTask("refreshCenterBottomPanel", refreshCenterBottomPanel);
         }
         scheduleFactorSnapshotForRightPanel(lastBarTime, true);
-        setConnectedStatus();
 
         if (isInitialLoad) {
             chart.priceScale("right").applyOptions({ autoScale: true });
@@ -5807,10 +5840,15 @@ function startAutoRefresh() {
         if (document.visibilityState !== "visible") {
             return;
         }
+        if (!isMarketSessionOpen()) {
+            countdownValue = AUTO_REFRESH_SECONDS;
+            return;
+        }
         if (isSwitchingCode || isRequesting) {
             return;
         }
         countdownValue = AUTO_REFRESH_SECONDS;
+        try {
         if (isInfoBoardPage()) {
             if (
                 window.ChartBoardView
@@ -5823,6 +5861,10 @@ function startAutoRefresh() {
             await refreshBars(false);
         }
         await refreshWatchlistPrices();
+        } catch (err) {
+            reportRefreshStatus(err);
+            logUiHint(`自动刷新失败：${err.message || err}`);
+        }
     }, AUTO_REFRESH_SECONDS * 1000);
 }
 
@@ -6162,6 +6204,18 @@ window.ChartBoardBoot = async function ChartBoardBoot() {
         runBackgroundTask("applyPortfolioIndexOverlaySelection", () => applyPortfolioIndexOverlaySelection(false));
     }
     runBackgroundTask("refreshWatchlistPrices", refreshWatchlistPrices);
+    const refreshStatus = document.getElementById("refresh-status");
+    if (refreshStatus) {
+        refreshStatus.addEventListener("click", async () => {
+            try {
+                await refreshBars(true);
+                await refreshWatchlistPrices();
+            } catch (err) {
+                reportRefreshStatus(err);
+                logUiHint(`刷新失败：${err.message || err}`);
+            }
+        });
+    }
     document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "visible") {
             startAutoRefresh();

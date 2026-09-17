@@ -14,6 +14,49 @@ __pycache__/
 工具/logs/
 node_modules/
 
+# Local agent/browser state and generated working artifacts.
+.codex/
+.playwright-cli/
+.superpowers/
+.tmp/
+tmp/
+temp/
+temp_neo4j/
+pptm_edit_tmp/
+output/
+outputs/
+test-results/
+可视化/量化因子有效性检验/records/
+
+# Generated reports, lock files, logs, and local state.
+failed_batches_*.txt
+*trade_record_log*.txt
+*_response_*.txt
+~$*
+temp_*.txt
+temp_*.json
+session_traces_*.json
+pw-*.png
+buy.txt
+report
+可视化/quant-before.png
+可视化/sentiment-*.png
+neo4j_local/*.whl
+
+# Text-to-speech sources are kept; local models/builds/configuration are not.
+word_turn_voice/build/
+word_turn_voice/dist/
+word_turn_voice/models/
+word_turn_voice/output/
+word_turn_voice/config.json
+word_turn_voice/state.json
+word_turn_voice/inbox.txt
+word_turn_voice/*.log
+word_turn_voice/*.mp3
+
+# Separate checkout with its own Git history.
+ai-passport/
+
 # Project-local Neo4j runtime and mutable database files.
 neo4j_local/server/
 neo4j_local/runtime/

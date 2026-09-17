@@ -492,7 +492,8 @@ def run_zxw_backtest(
         "买入持有最终资产": normalize_summary_value(float(benchmark_cerebro.broker.getvalue())),
         "最大回撤 (%)": normalize_summary_percent(max_drawdown_pct, already_percent=True),
         "最大回撤金额": normalize_summary_value(float(max_dd.get("moneydown", np.nan))),
-        "夏普比率": normalize_summary_value(sharpe_ratio),
+        # 夏普保留计算精度，避免接近零的有效值在汇总前被舍入；显示层负责格式化。
+        "夏普比率": float(sharpe_ratio) if np.isfinite(sharpe_ratio) else None,
         "索提诺比率": normalize_summary_value(sortino_ratio),
         "卡玛比率": normalize_summary_value(calmar_ratio),
         "信息比率 IR": normalize_summary_value(information_ratio),

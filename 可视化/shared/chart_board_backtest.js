@@ -39,7 +39,7 @@
         async function loadBacktestModelsCatalog() {
             let models = [];
             try {
-                const res = await fetch(`${API_BASE_URL}/api/backtest/models`, { method: "GET", cache: "no-store" });
+                const res = await fetch(`${API_BASE_URL}/api/backtest/models`, { method: "GET", cache: "default" });
                 const data = res.ok ? await res.json().catch(() => ({})) : {};
                 if (!res.ok) {
                     logUiHint(
@@ -1562,6 +1562,12 @@
             const resp = await fetch(url, { method: "GET", cache: "no-store" });
             const body = await resp.json();
             if (!resp.ok) {
+                if (resp.status === 404 && params.get("run_tag")) {
+                    await fetchBacktestSummaryForActiveRun(params.get("run_tag"));
+                    if (getSelectedRunTag() !== params.get("run_tag")) {
+                        return { no_data: true, items: [] };
+                    }
+                }
                 const message = body && body.error && body.error.message ? body.error.message : "回测订单获取失败";
                 throw new Error(message);
             }
@@ -1579,8 +1585,7 @@
             return body && typeof body === "object" ? body : {};
         }
 
-        async function fetchBacktestSummaryForActiveRun() {
-            const runTag = getSelectedRunTag();
+        async function fetchBacktestSummaryForActiveRun(runTag = getSelectedRunTag()) {
             if (!runTag) {
                 return null;
             }
@@ -1588,6 +1593,19 @@
             const resp = await fetch(url, { method: "GET", cache: "no-store" });
             const body = await resp.json();
             if (!resp.ok) {
+                if (resp.status === 404 && getSelectedRunTag() === runTag && window.BacktestRunContext) {
+                    BacktestRunContext.clearActiveRun();
+                    const url = new URL(window.location.href);
+                    if (url.searchParams.get("run_tag") === runTag) {
+                        url.searchParams.delete("run_tag");
+                        url.searchParams.delete("run_label");
+                        window.history.replaceState(window.history.state, "", url.href);
+                    }
+                    backtestOrderItems = [];
+                    applyBacktestOrderMarkers();
+                    logUiHint("所选回测已删除，已清除旧交易标记");
+                    return null;
+                }
                 const message = body && body.error && body.error.message ? body.error.message : "组合摘要获取失败";
                 throw new Error(message);
             }
@@ -1762,8 +1780,28 @@
                     if (runBtn) {
                         runBtn.disabled = false;
                     }
+                    if (job.run_tag && window.BacktestRunContext) {
+                        const label = job.summary && job.summary["回测名称"] || job.run_tag;
+                        BacktestRunContext.setActiveRun(job.run_tag, label);
+                        const url = new URL(window.location.href);
+                        if (url.searchParams.has("run_tag")) {
+                            url.searchParams.set("run_tag", job.run_tag);
+                            url.searchParams.set("run_label", label);
+                            window.history.replaceState(window.history.state, "", url.href);
+                        }
+                    }
                     logUiHint(job.status === "cancelled" ? (job.message || "寻优已终止") : `回测完成: ${job.run_tag || ""}`);
+                    try {
+                        localStorage.setItem("BACKTEST_HISTORY_UPDATED", JSON.stringify({
+                            job_id: job.job_id,
+                            run_tag: job.run_tag,
+                            updated_at: Date.now(),
+                        }));
+                    } catch {
+                        /* 禁用存储时，结果页仍会在重新获得焦点时刷新。 */
+                    }
                     await refreshCenterBottomPanel();
+                    await refreshBacktestOrderMarkers();
                     return;
                 }
                 if (job.status === "failed") {
@@ -1872,10 +1910,18 @@
                 applyBacktestOrderMarkers();
                 return;
             }
+            const requestedRunTag = getSelectedRunTag();
+            const requestedCode = currentCode;
             try {
                 const payload = await fetchBacktestOrders(currentCode, fromTs, toTs);
+                if (getSelectedRunTag() !== requestedRunTag || currentCode !== requestedCode) {
+                    return;
+                }
                 backtestOrderItems = Array.isArray(payload.items) ? payload.items : [];
             } catch (err) {
+                if (getSelectedRunTag() !== requestedRunTag || currentCode !== requestedCode) {
+                    return;
+                }
                 backtestOrderItems = [];
                 const message = err instanceof Error ? err.message : "回测交易标记获取失败";
                 logUiHint(`回测交易标记: ${message}`);

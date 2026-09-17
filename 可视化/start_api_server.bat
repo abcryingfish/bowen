@@ -26,6 +26,7 @@ if defined LAN_IP (
 )
 echo.
 
+if not defined NEO4J_PASSWORD echo 提示：未设置 NEO4J_PASSWORD，知识图谱接口需要认证时请先设置环境变量。
 "%~dp0..\.venv\Scripts\python.exe" "%~dp0api_server.py" --host 0.0.0.0 --port %API_PORT%
 
 if errorlevel 1 pause

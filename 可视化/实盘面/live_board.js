@@ -106,6 +106,9 @@
     let focusHistoryPrefetchDebounceTimer = null;
     let focusLastVisibleLogicalSnapshot = null;
     let focusSignalRefreshToken = 0;
+    let focusGeneration = 0;
+    let refreshInFlight = false;
+    let autoRefreshTimer = null;
     let tradeDraft = {
         side: "buy",
         symbol: "",
@@ -730,6 +733,7 @@
     }
 
     function resetFocusBarsState() {
+        focusGeneration += 1;
         focusBarsCache = [];
         focusHistoryExhausted = false;
         focusIsLoadingHistory = false;
@@ -857,15 +861,17 @@
             return false;
         }
         focusIsLoadingHistory = true;
+        const generation = focusGeneration;
+        const symbol = focusActiveSymbol;
         const previousRange = captureFocusVisibleLogicalSnapshot(logicalRange);
         const previousLength = focusBarsCache.length;
         try {
-            const olderBars = await fetchBars(focusActiveSymbol, {
+            const olderBars = await fetchBars(symbol, {
                 from: Math.max(0, oldestTime - FOCUS_HISTORY_WINDOW_SECONDS),
                 to: oldestTime - DAY_SECONDS,
                 limit: FOCUS_FETCH_LIMIT,
             });
-            if (!focusActiveSymbol) {
+            if (generation !== focusGeneration || focusActiveSymbol !== symbol) {
                 return false;
             }
             if (!olderBars.length) {
@@ -890,7 +896,7 @@
             await refreshFocusSignalData(focusActiveSymbol, focusBarsCache);
             return true;
         } finally {
-            focusIsLoadingHistory = false;
+            if (generation === focusGeneration) focusIsLoadingHistory = false;
         }
     }
 
@@ -1080,6 +1086,7 @@
         const name = card.dataset.name || symbol;
         resetFocusBarsState();
         focusActiveSymbol = symbol;
+        const generation = focusGeneration;
         if (focusTitle) {
             focusTitle.textContent = name;
         }
@@ -1100,7 +1107,7 @@
                 to: nowTs,
                 limit: FOCUS_FETCH_LIMIT,
             });
-            if (focusActiveSymbol !== symbol) {
+            if (generation !== focusGeneration || focusActiveSymbol !== symbol) {
                 return;
             }
             if (!bars.length) {
@@ -1121,6 +1128,7 @@
             setFocusState("", "");
             await refreshFocusSignalData(symbol, bars);
             window.requestAnimationFrame(() => {
+                if (generation !== focusGeneration) return;
                 try {
                     reg.chart.resize(0, 0);
                     syncFocusSignalViewportFromMain();
@@ -1131,7 +1139,7 @@
             });
         } catch (error) {
             console.warn("[live-board] focus load failed:", symbol, error);
-            if (focusActiveSymbol === symbol) {
+            if (generation === focusGeneration && focusActiveSymbol === symbol) {
                 setFocusState("加载失败", "error");
             }
         }
@@ -1209,16 +1217,18 @@
             return;
         }
         setFocusState("加载中...", "loading");
+        const generation = focusGeneration;
+        const symbol = focusActiveSymbol;
         try {
             const cacheStart = Number(focusBarsCache[0] && focusBarsCache[0].time);
             const nowTs = Math.floor(Date.now() / 1000);
             const priorLength = focusBarsCache.length;
-            const bars = await fetchBars(focusActiveSymbol, {
+            const bars = await fetchBars(symbol, {
                 from: Number.isFinite(cacheStart) ? cacheStart : nowTs - FOCUS_INITIAL_LOOKBACK_DAYS * DAY_SECONDS,
                 to: nowTs,
                 limit: Math.max(FOCUS_FETCH_LIMIT, priorLength || 0),
             });
-            if (!focusActiveSymbol) {
+            if (generation !== focusGeneration || focusActiveSymbol !== symbol) {
                 return;
             }
             if (!bars.length) {
@@ -1237,7 +1247,7 @@
             syncFocusSignalViewportFromMain();
         } catch (error) {
             console.warn("[live-board] focus refresh failed:", focusActiveSymbol, error);
-            if (focusActiveSymbol) {
+            if (generation === focusGeneration && focusActiveSymbol === symbol) {
                 setFocusState("加载失败", "error");
                 setFocusSignalState("副图加载失败", "error");
             }
@@ -1245,8 +1255,20 @@
     }
 
     async function refreshAllData() {
-        await refreshGridData();
-        await refreshFocusData();
+        if (document.hidden || refreshInFlight) return;
+        refreshInFlight = true;
+        try {
+            await refreshGridData();
+            if (!document.hidden) await refreshFocusData();
+        } finally {
+            refreshInFlight = false;
+        }
+    }
+
+    function startAutoRefresh() {
+        if (autoRefreshTimer !== null) window.clearInterval(autoRefreshTimer);
+        autoRefreshTimer = null;
+        if (!document.hidden) autoRefreshTimer = window.setInterval(refreshAllData, AUTO_REFRESH_MS);
     }
 
     function renderGrid() {
@@ -1364,6 +1386,9 @@
 
     renderGrid();
     refreshAllData();
-    window.setInterval(refreshAllData, AUTO_REFRESH_MS);
+    startAutoRefresh();
+    document.addEventListener("visibilitychange", () => {
+        startAutoRefresh();
+        if (!document.hidden) void refreshAllData();
+    });
 })();
-

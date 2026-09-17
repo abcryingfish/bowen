@@ -62,6 +62,8 @@
             const hint = document.getElementById("boot-hint");
             const outer = new URL(window.location.href);
             const inner = new URL("../组合图表/index.html", outer.href);
+            // 组合页脚本包含十字线联动逻辑，切换版本后强制 iframe 重新取最新资源。
+            inner.searchParams.set("cb", "20260911-position-snapshot");
 
             if (location.protocol === "file:" && hint) {
                 hint.textContent = "建议用 HTTP 打开：运行 start_all.bat 后访问 http://127.0.0.1:8086/组合结果/index.html（file:// 下 iframe/API 可能不可用）";
@@ -91,6 +93,23 @@
                 if (value) {
                     inner.searchParams.set(key, value);
                 }
+            }
+
+            // 直接打开且没有选中的回测记录时，图表没有可查询的账本。
+            if (!inner.searchParams.get("run_tag")) {
+                frame.hidden = true;
+                hint.textContent = "尚未选择回测记录。";
+                hint.style.pointerEvents = "auto";
+                const link = document.createElement("a");
+                link.textContent = "前往结果展示选择记录";
+                const historyUrl = new URL("../结果展示/index.html", outer.href);
+                for (const key of ["api", "api_base"]) {
+                    if (outer.searchParams.get(key)) historyUrl.searchParams.set(key, outer.searchParams.get(key));
+                }
+                link.href = historyUrl.href;
+                link.style.color = "#8bb4ff";
+                hint.appendChild(link);
+                return;
             }
 
             if (typeof window.initResultPrintLight === "function") {

@@ -126,23 +126,34 @@
         });
     }
 
+    function isMetricValue(value) {
+        return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value));
+    }
+
+    function clearMetricPoint() {
+        state.pointByTime.clear();
+        for (const id of ["concentration-date", "rsi-date", "price-index-date", "concentration-value", "rsi-value", "price-index-value", "concentration-meta", "rsi-meta", "latest-concentration"]) {
+            document.getElementById(id).textContent = "--";
+        }
+    }
+
     function setMetricPoint(point) {
         if (!point) return;
         document.getElementById("concentration-date").textContent = point.date;
         document.getElementById("rsi-date").textContent = point.date;
-        document.getElementById("concentration-value").textContent = Number.isFinite(Number(point.concentration))
+        document.getElementById("concentration-value").textContent = isMetricValue(point.concentration)
             ? `${Number(point.concentration).toFixed(2)}%`
             : "--";
         document.getElementById("concentration-meta").textContent = `${point.stock_count}只 · Top ${point.top_count}只`;
-        document.getElementById("rsi-value").textContent = Number.isFinite(Number(point.rsi_ratio))
+        document.getElementById("rsi-value").textContent = isMetricValue(point.rsi_ratio)
             ? Number(point.rsi_ratio).toFixed(3)
             : "--";
         document.getElementById("rsi-meta").textContent = `覆盖 ${point.rsi_count}/${point.stock_count} · Top ${point.top_rsi_count}/${point.top_count}`;
         document.getElementById("price-index-date").textContent = point.date;
-        document.getElementById("price-index-value").textContent = Number.isFinite(Number(point.price_index))
+        document.getElementById("price-index-value").textContent = isMetricValue(point.price_index)
             ? Number(point.price_index).toFixed(2)
             : "--";
-        document.getElementById("latest-concentration").textContent = `${MARKET_LABELS[state.market]} ${Number(point.concentration).toFixed(2)}%`;
+        document.getElementById("latest-concentration").textContent = `${MARKET_LABELS[state.market]} ${isMetricValue(point.concentration) ? Number(point.concentration).toFixed(2) + "%" : "--"}`;
     }
 
     function syncCrosshair(targets, timestamp) {
@@ -193,6 +204,7 @@
         const rsiMount = document.getElementById("rsi-chart");
         const priceMount = document.getElementById("price-index-chart");
         destroyCharts();
+        clearMetricPoint();
         concentrationMount.textContent = "";
         rsiMount.textContent = "";
         priceMount.textContent = "";
@@ -206,13 +218,13 @@
         state.pointByTime = new Map(points.map((point) => [Number(point.time), point]));
         state.valueByTime = {
             concentration: new Map(points
-                .filter((point) => Number.isFinite(Number(point.concentration)))
+                .filter((point) => isMetricValue(point.concentration))
                 .map((point) => [Number(point.time), Number(point.concentration)])),
             rsi: new Map(points
-                .filter((point) => Number.isFinite(Number(point.rsi_ratio)))
+                .filter((point) => isMetricValue(point.rsi_ratio))
                 .map((point) => [Number(point.time), Number(point.rsi_ratio)])),
             price: new Map(points
-                .filter((point) => Number.isFinite(Number(point.price_index)))
+                .filter((point) => isMetricValue(point.price_index))
                 .map((point) => [Number(point.time), Number(point.price_index)])),
         };
         const concentrationChart = window.LightweightCharts.createChart(
@@ -225,9 +237,9 @@
             priceLineVisible: false,
             lastValueVisible: true,
         });
-        concentrationSeries.setData(points
-            .filter((point) => Number.isFinite(Number(point.concentration)))
-            .map((point) => ({ time: Number(point.time), value: Number(point.concentration) })));
+        concentrationSeries.setData(points.map((point) => isMetricValue(point.concentration)
+            ? { time: Number(point.time), value: Number(point.concentration) }
+            : { time: Number(point.time) }));
 
         const rsiChart = window.LightweightCharts.createChart(
             rsiMount,
@@ -239,9 +251,9 @@
             priceLineVisible: false,
             lastValueVisible: true,
         });
-        rsiSeries.setData(points
-            .filter((point) => Number.isFinite(Number(point.rsi_ratio)))
-            .map((point) => ({ time: Number(point.time), value: Number(point.rsi_ratio) })));
+        rsiSeries.setData(points.map((point) => isMetricValue(point.rsi_ratio)
+            ? { time: Number(point.time), value: Number(point.rsi_ratio) }
+            : { time: Number(point.time) }));
         rsiSeries.createPriceLine({ price: 1, color: "#687385", lineWidth: 1, lineStyle: window.LightweightCharts.LineStyle.Dashed, axisLabelVisible: true, title: "" });
 
         const entries = [
@@ -250,10 +262,10 @@
         ];
         const priceLabel = marketPayload?.price_label || `${MARKET_LABELS[state.market]}等权价格（归一化）`;
         document.getElementById("price-index-title").textContent = priceLabel;
-        const priceData = points
-            .filter((point) => Number.isFinite(Number(point.price_index)))
-            .map((point) => ({ time: Number(point.time), value: Number(point.price_index) }));
-        if (priceData.length) {
+        const priceData = points.map((point) => isMetricValue(point.price_index)
+            ? { time: Number(point.time), value: Number(point.price_index) }
+            : { time: Number(point.time) });
+        if (priceData.some((point) => point.value !== undefined)) {
             const priceChart = window.LightweightCharts.createChart(
                 priceMount,
                 createChartOptions((price) => Number(price).toFixed(2)),
@@ -330,7 +342,10 @@
             if (generation !== state.generation) return;
             status.classList.add("error");
             status.textContent = `市场研究读取失败：${error.message}`;
+            state.payload = null;
             destroyCharts();
+            clearMetricPoint();
+            document.getElementById("price-index-chart").innerHTML = '<div class="chart-error">价格基准读取失败</div>';
             document.getElementById("concentration-chart").innerHTML = '<div class="chart-error">集中度读取失败</div>';
             document.getElementById("rsi-chart").innerHTML = '<div class="chart-error">RSI 比值读取失败</div>';
         } finally {

@@ -26,19 +26,30 @@
     const SERIES_TITLES = { high: "高分", low: "低分", relative: "相对", benchmark: "基准" };
     const state = { range: "60d", customStartDate: "", customEndDate: "", benchmarkCode: "000001.SH", benchmarkName: "上证指数", benchmarkSuggestionTimer: null, benchmarkSuggestionItems: [], summary: null, charts: new Map(), selectedModelId: null, detailTab: "positions", detailLeg: "high", visibleRange: null, syncingTimeRange: false };
 
+    let chartGeneration = 0;
+    let detailGeneration = 0;
+    let ledgerRequestQueue = Promise.resolve();
+
     function formatPercent(value) {
         return value == null || Number.isNaN(Number(value)) ? "--" : `${(Number(value) * 100).toFixed(2)}%`;
     }
 
     async function apiFetch(path, options) {
-        const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...options, headers: { "Content-Type": "application/json", ...(options && options.headers) } });
-        const payload = await response.json();
-        if (!response.ok) {
-            const error = new Error(payload.error?.message || `HTTP ${response.status}`);
-            error.status = response.status;
-            throw error;
-        }
-        return payload;
+        const read = async () => {
+            const response = await fetch(`${API_BASE}${path}`, { cache: "no-store", ...options, headers: { "Content-Type": "application/json", ...(options && options.headers) } });
+            const payload = await response.json();
+            if (!response.ok) {
+                const error = new Error(payload.error?.message || `HTTP ${response.status}`);
+                error.status = response.status;
+                throw error;
+            }
+            return payload;
+        };
+        if (!path.startsWith("/api/style-monitor/")) return read();
+        // 当前 DuckDB 账本不支持并发打开；连同详情和刷新请求一起排队。
+        const request = ledgerRequestQueue.then(read);
+        ledgerRequestQueue = request.catch(() => {});
+        return request;
     }
 
     function createChartOptions() {
@@ -240,7 +251,7 @@
         }
     }
 
-    async function loadCurve(model, card) {
+    async function loadCurve(model, card, generation = chartGeneration) {
         const mount = card.querySelector(".chart-mount");
         if (!model.model_version) {
             mount.textContent = "尚未生成账本";
@@ -254,6 +265,7 @@
         }
         if (state.benchmarkCode) params.set("benchmark_code", state.benchmarkCode);
         const payload = await apiFetch(`/api/style-monitor/curves?${params.toString()}`);
+        if (generation !== chartGeneration || !card.isConnected) return;
         if (!payload.series?.high?.length || !window.LightweightCharts) {
             mount.textContent = "该区间暂无完整理论曲线数据";
             mount.classList.add("chart-empty");
@@ -286,21 +298,33 @@
     }
 
     async function renderModelCharts() {
+        const generation = ++chartGeneration;
         const grid = document.getElementById("style-chart-grid");
         grid.textContent = "";
         state.charts.forEach(({ chart }) => chart.remove());
         state.charts.clear();
         state.visibleRange = null;
-        for (const model of state.summary?.models || []) {
+        const pending = (state.summary?.models || []).map((model) => {
             const card = createModelCard(model);
             grid.appendChild(card);
-            try { await loadCurve(model, card); } catch (error) { card.querySelector(".chart-mount").textContent = `曲线读取失败：${error.message}`; if (String(error.message || "").includes("基准")) document.getElementById("style-monitor-state").textContent = error.message; }
+            return { model, card };
+        });
+        for (const { model, card } of pending) {
+            if (generation !== chartGeneration) return;
+            try {
+                await loadCurve(model, card, generation);
+            } catch (error) {
+                if (generation !== chartGeneration) return;
+                card.querySelector(".chart-mount").textContent = `曲线读取失败：${error.message}`;
+                if (String(error.message || "").includes("基准")) document.getElementById("style-monitor-state").textContent = error.message;
+            }
         }
-        applyInitialVisibleRange();
+        if (generation === chartGeneration) applyInitialVisibleRange();
     }
 
-    async function renderPositions(modelId) {
+    async function renderPositions(modelId, generation = ++detailGeneration) {
         const payload = await apiFetch(`/api/style-monitor/positions?model_id=${encodeURIComponent(modelId)}&leg=${state.detailLeg}`);
+        if (generation !== detailGeneration) return;
         const content = document.getElementById("style-detail-content");
         content.textContent = "";
         if (!payload.items?.length && payload.message) {
@@ -317,8 +341,9 @@
         content.appendChild(table);
     }
 
-    async function renderTrades(modelId) {
+    async function renderTrades(modelId, generation = ++detailGeneration) {
         const payload = await apiFetch(`/api/style-monitor/trades?model_id=${encodeURIComponent(modelId)}&leg=${state.detailLeg}&limit=200`);
+        if (generation !== detailGeneration) return;
         const content = document.getElementById("style-detail-content");
         content.textContent = "";
         if (!payload.items?.length) {
@@ -336,11 +361,18 @@
     }
 
     async function openModelDetail(modelId) {
+        const generation = ++detailGeneration;
         state.selectedModelId = modelId;
         const model = state.summary.models.find((entry) => entry.model_id === modelId);
         document.getElementById("style-detail-title").textContent = model?.title || modelId;
         document.getElementById("style-detail-drawer").setAttribute("aria-hidden", "false");
-        if (state.detailTab === "positions") await renderPositions(modelId); else await renderTrades(modelId);
+        const content = document.getElementById("style-detail-content");
+        content.textContent = "正在读取明细…";
+        try {
+            if (state.detailTab === "positions") await renderPositions(modelId, generation); else await renderTrades(modelId, generation);
+        } catch (error) {
+            if (generation === detailGeneration) content.textContent = `明细读取失败：${error.message}，请重新点击明细重试。`;
+        }
     }
 
     async function loadSummary() {

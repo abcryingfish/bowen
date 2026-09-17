@@ -1006,7 +1006,7 @@
                 /* ignore */
             }
             try {
-                const ls = (localStorage.getItem("RESULTS_API_BASE") || "").trim();
+                const ls = (localStorage.getItem("RESULTS_API_BASE") || localStorage.getItem("API_BASE_URL") || "").trim();
                 if (ls) {
                     const normalized = /^https?:\/\//i.test(ls) ? ls : `http://${ls}`;
                     const u = new URL(normalized.endsWith("/") ? normalized : `${normalized}/`);
@@ -1018,7 +1018,10 @@
                 /* ignore */
             }
             try {
-                if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+                if (window.location.protocol === "https:") {
+                    return window.location.origin;
+                }
+                if (window.location.protocol === "http:") {
                     return `http://${window.location.hostname}:8000`;
                 }
             } catch {
@@ -1316,6 +1319,9 @@
                 return Number.isFinite(value) ? value : NaN;
             }
             const s = String(value).trim().replace(/,/g, "").replace(/%/g, "");
+            if (!s) {
+                return NaN;
+            }
             const n = Number(s);
             return Number.isFinite(n) ? n : NaN;
         }
@@ -1347,9 +1353,8 @@
             return `DAYNAME|${day}|${nameKey || "unnamed"}`;
         }
 
-        function meanSkipZeroWithFlags(values) {
+        function meanWithFlags(values) {
             const nums = values.map(parseSummaryNumber);
-            let hadZero = false;
             let hadInvalid = false;
             const usable = [];
             for (const n of nums) {
@@ -1357,15 +1362,11 @@
                     hadInvalid = true;
                     continue;
                 }
-                if (n === 0) {
-                    hadZero = true;
-                    continue;
-                }
                 usable.push(n);
             }
             const mean = usable.length ? usable.reduce((a, b) => a + b, 0) / usable.length : NaN;
-            const anomaly = hadZero || hadInvalid || nums.length === 0;
-            return { mean, anomaly, usedCount: usable.length, total: nums.length, hadZero, hadInvalid };
+            const anomaly = hadInvalid || nums.length === 0;
+            return { mean, anomaly, usedCount: usable.length, total: nums.length, hadInvalid };
         }
 
         function formatAvgMetric(mean, anomaly) {
@@ -1421,8 +1422,8 @@
                     }
                     const returns = sorted.map((x) => annualReturnRaw(metricsSource(x)));
                     const sharpes = sorted.map((x) => sharpeRaw(metricsSource(x)));
-                    const retStats = meanSkipZeroWithFlags(returns);
-                    const shStats = meanSkipZeroWithFlags(sharpes);
+                    const retStats = meanWithFlags(returns);
+                    const shStats = meanWithFlags(sharpes);
                     out.push({
                         kind: "group",
                         key,
@@ -2158,13 +2159,33 @@
             });
         }
 
+        let historyLoading = false;
+        let historyReloadPending = false;
+        let historyRefreshTimer = null;
+
+        function scheduleHistoryRefresh() {
+            clearTimeout(historyRefreshTimer);
+            historyRefreshTimer = setTimeout(() => { void init(); }, 150);
+        }
+
         async function init() {
+            if (historyLoading) {
+                historyReloadPending = true;
+                return;
+            }
+            historyLoading = true;
+            const previousById = new Map(backtestData.map((item) => [item.id, item]));
+            const retainDetails = (item) => {
+                const previous = previousById.get(item.id);
+                return previous && previous.mtime === item.mtime
+                    ? Object.assign(previous, item, { config: { ...previous.config, ...item.config } })
+                    : item;
+            };
             refreshActiveRunBadge();
             recordCount.textContent = "正在读取回测历史（首批）...";
             try {
-                backtestData = [];
                 const first = await fetchBacktestHistoryPage(HISTORY_PAGE_SIZE, 0);
-                backtestData.push(...first.items);
+                backtestData = first.items.map(retainDetails);
                 const total =
                     typeof first.meta.total === "number" ? first.meta.total : backtestData.length;
                 let nextOff =
@@ -2185,7 +2206,8 @@
                         if (page.items.length === 0) {
                             break;
                         }
-                        backtestData.push(...page.items);
+                        const existingIds = new Set(backtestData.map((item) => item.id));
+                        backtestData.push(...page.items.filter((item) => !existingIds.has(item.id)).map(retainDetails));
                         nextOff =
                             typeof page.meta.next_offset === "number"
                                 ? page.meta.next_offset
@@ -2205,8 +2227,26 @@
                 emptyState.style.display = "block";
                 emptyState.querySelector("h3").textContent = "回测历史读取失败";
                 emptyState.querySelector("p").textContent = err instanceof Error ? err.message : "请检查 API 服务是否运行。";
+            } finally {
+                historyLoading = false;
+                if (historyReloadPending) {
+                    historyReloadPending = false;
+                    scheduleHistoryRefresh();
+                }
             }
         }
+
+        window.addEventListener("storage", (event) => {
+            if (event.key === "BACKTEST_HISTORY_UPDATED") {
+                scheduleHistoryRefresh();
+            }
+        });
+        window.addEventListener("focus", scheduleHistoryRefresh);
+        document.addEventListener("visibilitychange", () => {
+            if (document.visibilityState === "visible") {
+                scheduleHistoryRefresh();
+            }
+        });
 
         container.addEventListener("dragover", (e) => {
             const dz = e.target instanceof Element ? e.target.closest(".pict-dropzone") : null;

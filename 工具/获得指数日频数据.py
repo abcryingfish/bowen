@@ -400,6 +400,8 @@ def main() -> None:
         print("\n[WARN] 以下指数失败，可后续补跑:")
         for fail in failed_codes:
             print(f"  - {fail['code']}: {fail['error']}")
+        # 失败必须向统一入口传播，否则入口会把“全部失败”误判为成功。
+        raise SystemExit(1)
 
     print("=" * 60)
 

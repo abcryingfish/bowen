@@ -1510,9 +1510,6 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
     if (!isRightPanelSnapshotSurfaceActive()) {
         return;
     }
-    if (!factorCatalogReady) {
-        return;
-    }
     if (currentInterval !== "1day") {
         if (shouldUseBacktestPositionSnapshotPanel()) {
             renderBacktestPositionSnapshotStatus("组合持仓快照仅在 1day 周期显示");
@@ -1592,6 +1589,11 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
             snapshotDebounceTimer = null;
             void run();
         }, RIGHT_PANEL_SNAPSHOT_DEBOUNCE_MS);
+        return;
+    }
+
+    // 组合结果页使用 embed 视图，不加载因子目录；持仓快照已在上方独立处理。
+    if (!factorCatalogReady) {
         return;
     }
 

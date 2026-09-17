@@ -2530,3 +2530,5 @@ a.header-tab {
     color: inherit;
     cursor: pointer;
 }
+
+.refresh-status { background: transparent; border: 0; color: inherit; cursor: pointer; font-size: 12px; } .refresh-status.error { color: #d33; text-decoration: underline; }

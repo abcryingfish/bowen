@@ -23,6 +23,7 @@ if str(BACKTRADER_DIR) not in sys.path:
 
 from configurable_backtest import run_configured_backtest  # noqa: E402
 from run_name_format import apply_frontend_run_name_format  # noqa: E402
+from market_data_service import invalidate_backtest_history_paths_cache  # noqa: E402
 
 
 MAX_BACKTEST_WORKERS = 1
@@ -132,6 +133,7 @@ def _run_job(job: BacktestJob, payload: dict[str, Any]) -> None:
             result = run_configured_backtest(payload, progress_callback=progress_callback)
         writer.flush()
         run_tag = str(result.get("run_tag") or "")
+        invalidate_backtest_history_paths_cache()
         _set_job_state(
             job,
             status="done",
@@ -194,6 +196,7 @@ def _run_optuna_job(job: BacktestJob, payload: dict[str, Any], cancel_event: thr
         run_tag = str(result.get("run_tag") or "")
         study_meta = result.get("study") if isinstance(result.get("study"), dict) else {}
         cancelled = bool(study_meta.get("cancelled"))
+        invalidate_backtest_history_paths_cache()
         _set_job_state(
             job,
             status="cancelled" if cancelled else "done",
