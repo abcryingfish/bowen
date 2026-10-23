@@ -297,7 +297,10 @@
         const item = itemOverride || sectorCodeKeys(card?.dataset.code).map((key) => state.modelSignalByCode.get(key)).find(Boolean);
         if (!signal || !item) return;
         const caption = signal.querySelector(".sector-signal-caption");
-        if (caption) caption.textContent = `峰谷模型 · ${String(item.time || "").slice(0, 10) || "最新"} · 概率`;
+        if (caption) {
+            caption.textContent = `峰谷模型 · ${String(item.time || "").slice(0, 10) || "最新"} · 概率${item.evaluation_eligible === false ? " · 仅供展示" : ""}`;
+            caption.title = item.evaluation_note || "";
+        }
         const ariaParts = [];
         MODEL_PERIODS.forEach(([period, label, horizon]) => {
             const stateName = modelStateLabel(item, period);
@@ -442,7 +445,7 @@
             const history = payload.data?.history || [];
             if (!item) throw new Error("没有找到该板块的模型信号");
             document.getElementById("model-signal-title").textContent = `${code} · 峰谷模型信号`;
-            document.getElementById("model-signal-meta").textContent = `信号日期：${item.time || "--"}`;
+            document.getElementById("model-signal-meta").textContent = `信号日期：${item.time || "--"}${item.evaluation_eligible === false ? " · 仅供展示，不用于无偏回测" : ""}`;
         const periodHtml = MODEL_PERIODS.map(([period, label, horizon]) => `<section class="model-signal-period"><h3>${label}（${horizon}）</h3><div class="model-signal-probs">${MODEL_EVENTS.map(([event, name]) => `<div class="model-signal-prob"><span>${name}</span><strong>${formatModelPercent(item[`${period}_prob_${event}`])}</strong></div>`).join("")}</div><div class="model-signal-metrics"><div class="model-signal-metric"><span>最大事件</span><strong>${modelStateLabel(item, period)}</strong></div><div class="model-signal-metric"><span>事件强度</span><strong>${formatModelPercent(item[`${period}_event_strength`])}</strong></div><div class="model-signal-metric"><span>方向强度</span><strong>${formatModelNumber(diagnostics[`direction_strength_${period}`])}</strong></div></div></section>`).join("");
             const targetRows = TARGETS_FOR_MODEL().map((target) => ({ label: target, score: diagnostics[`pred_${target}`], peak: diagnostics[`peak_rank_${target.split("_").slice(-1)[0]}`] }));
             const groupRows = GROUPS_FOR_MODEL().map((group) => ({ label: MODEL_GROUP_LABELS[group] || group, ultraPeak: diagnostics[`score_${group}_delta_peak_ultra_short`], ultraValley: diagnostics[`score_${group}_delta_valley_ultra_short`], shortPeak: diagnostics[`score_${group}_delta_peak_5d`], shortValley: diagnostics[`score_${group}_delta_valley_5d`], midPeak: diagnostics[`score_${group}_delta_peak_20d`], midValley: diagnostics[`score_${group}_delta_valley_20d`] }));

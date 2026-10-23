@@ -7,7 +7,7 @@ from typing import Any, Callable
 import backtrader as bt
 import pandas as pd
 
-from settings import FactorPandasData, INITIAL_CASH, run_zxw_backtest
+from settings import FactorPandasData, INITIAL_CASH, run_zxw_backtest, iter_code_frames
 
 from .data import build_ths_bt_dataframe, normalize_codes, normalize_rules
 from .strategy import ONE_WAY_COST_RATE, ThsEqualWeightBuyHoldStrategy, ThsMonthlyThresholdStrategy
@@ -20,8 +20,7 @@ def create_ths_cerebro(target_codes: list[str], df_multi: pd.DataFrame, verbose:
     cerebro = bt.Cerebro()
     cerebro.broker.setcash(INITIAL_CASH)
     cerebro.broker.setcommission(commission=ONE_WAY_COST_RATE)
-    for code in target_codes:
-        frame = df_multi[df_multi["htsc_code"] == code].sort_values("time").reset_index(drop=True)
+    for code, frame in iter_code_frames(target_codes, df_multi):
         if frame.empty:
             continue
         data = FactorPandasData(
@@ -72,8 +71,9 @@ def run(
     if not actual_codes:
         raise ValueError("目标THS板块和日期范围内没有有效回测数据")
 
-    report("运行回测", 70, "执行THS板块月度因子等权再平衡")
+    report("运行回测", 40, "执行THS板块月度因子等权再平衡")
     result = run_zxw_backtest(
+        progress=progress,
         target_codes=actual_codes,
         df_multi=frame,
         strategy_cls=ThsMonthlyThresholdStrategy,

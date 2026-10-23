@@ -3,6 +3,7 @@
  */
 (function (global) {
     const PAGES = [
+        { id: "intraday-signals", file: "../%E7%9B%98%E4%B8%AD%E4%BF%A1%E5%8F%B7/index.html", label: "盘中信号" },
         { id: "chart", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90/index.html", label: "\u91cf\u5316\u56e0\u5b50" },
         { id: "factor-validation", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90%E6%9C%89%E6%95%88%E6%80%A7%E6%A3%80%E9%AA%8C/dashboard.html", label: "\u91cf\u5316\u56e0\u5b50\u6709\u6548\u6027\u68c0\u9a8c" },
         { id: "results", file: "../%E7%BB%93%E6%9E%9C%E5%B1%95%E7%A4%BA/index.html", label: "\u6210\u679c\u5c55\u793a" },

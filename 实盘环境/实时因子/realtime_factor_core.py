@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
+import os
 import sqlite3
 import sys
+import tempfile
 import time
 import zlib
 from dataclasses import dataclass, field
@@ -42,7 +45,19 @@ SIGNAL_NAMES = (
     "total_buy_signal",
     "sell_factor_1_5_120",
 )
+HONG_BOTTOM_WINDOWS = {
+    "hong_historical_bottom": 1000,
+    "hong_near_historical_bottom": 400,
+    "hong_major_bottom": 200,
+    "hong_small_bottom": 20,
+    "hong_mini_bottom": 7,
+    "hong_ultra_mini_bottom": 3,
+}
+TRACKABLE_SIGNAL_NAMES = (*HONG_BOTTOM_WINDOWS, *SIGNAL_NAMES)
 TURNOVER_METHOD_LINEAR = "linear_time_scaled"
+# Version of the盘前复权输入 contract.  It is persisted with every state so
+# an older cache cannot be accepted solely because its dates still match.
+ADJUSTMENT_READER_VERSION = "batch_actual_history_v1"
 
 
 def elapsed_trading_ratio(now: datetime) -> float:
@@ -201,6 +216,288 @@ class CodeRuntimeState:
     last_adj_factor_date: str = ""
 
 
+class _HistoricalFrameCache:
+    """Keep the per-round historical input frames in memory.
+
+    The factor formulas still receive the same DataFrames as before.  During a
+    running session only the synthetic ``TODAY`` row is replaced; historical
+    rows are rebuilt when the quote code set changes.  This is deliberately a
+    narrow first cache layer so it cannot change factor semantics.
+    """
+
+    _FIELDS = ("open", "high", "low", "close")
+
+    def __init__(self) -> None:
+        self._codes: tuple[str, ...] | None = None
+        self._frames: dict[str, pd.DataFrame] = {}
+        self.generation = 0
+        self._history_signature: tuple[Any, ...] | None = None
+        self._reference_key = None
+        self._reference_index: pd.Index | None = None
+
+    def set_reference_codes(self, states, codes) -> None:
+        """Only narrow columns for a custom pool; retain the market date axis."""
+        key = None if codes is None else tuple(
+            (code, states[code].state_date, len(states[code].history_dates),
+             states[code].history_dates[-1] if states[code].history_dates else "")
+            for code in sorted(set(codes)) if code in states)
+        if key == self._reference_key:
+            return
+        self._reference_index = None if key is None else pd.Index([
+            *sorted({date for code, *_ in key for date in states[code].history_dates}), "TODAY"])
+        self._reference_key = key
+        self._codes = None
+        self._history_signature = None
+        self._frames.clear()
+
+    @staticmethod
+    def _today_value(field: str, quote: dict[str, Any], state: CodeRuntimeState) -> float:
+        if field == "close":
+            value = quote.get("last_price")
+        else:
+            value = quote.get(field)
+        if value is None:
+            return math.nan
+        value = float(value)
+        if field in {"open", "high", "low", "close"}:
+            value *= float(state.last_adj_factor or 1.0)
+        return value
+
+    def get_frames(
+        self,
+        states: dict[str, CodeRuntimeState],
+        quotes_by_code: dict[str, dict[str, Any]],
+        codes: list[str],
+    ) -> dict[str, pd.DataFrame]:
+        code_key = tuple(sorted(codes))
+        history_signature = tuple(
+            (code, states[code].state_date, len(states[code].history_dates),
+             states[code].history_dates[-1] if states[code].history_dates else "",
+             float(states[code].last_adj_factor or 1.0),
+             len(states[code].open_history), len(states[code].high_history),
+             len(states[code].low_history), len(states[code].close_history))
+            for code in code_key
+        )
+        if code_key != self._codes or history_signature != self._history_signature:
+            self._frames = {
+                field: _frame_for_codes(states, quotes_by_code, list(code_key), field)
+                for field in self._FIELDS
+            }
+            if self._reference_index is not None:
+                self._frames = {field: frame.reindex(self._reference_index)
+                                for field, frame in self._frames.items()}
+            self._codes = code_key
+            self._history_signature = history_signature
+            self.generation += 1
+            return self._frames
+
+        # The historical rows remain untouched.  Assignment is limited to the
+        # existing final row and therefore cannot accumulate previous ticks.
+        columns = list(code_key)
+        for field, frame in self._frames.items():
+            frame.loc["TODAY", columns] = [
+                self._today_value(field, quotes_by_code[code], states[code])
+                for code in columns
+            ]
+        return self._frames
+
+    def clear(self) -> None:
+        self._codes = None
+        self._history_signature = None
+        self._reference_key = None
+        self._reference_index = None
+        self._frames.clear()
+        self.generation += 1
+
+
+class _FastSignalComponentCache:
+    """Cache current factor values per stock between realtime rounds.
+
+    The factor implementations are column-independent, but they return large
+    DataFrames.  Keeping only the final values needed by the three fast signals
+    avoids retaining those temporary matrices.  A stock is recomputed when its
+    adjusted OHLC quote changes; a frame-generation change invalidates all
+    entries because alignment can add or remove leading dates.
+    """
+
+    _COMPONENTS = (
+        "mac_total", "r_condition", "j_overbought_factor",
+        "bottom_fishing_score", "kline_bottom", "top_escape_score", "ma_class",
+    )
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict[str, Any]] = {}
+        self._generation: int | None = None
+        self._bar_counts: dict[str, tuple[tuple[str, int], int]] = {}
+
+    def bar_count(self, code: str, state: CodeRuntimeState) -> int:
+        key = (state.state_date, len(state.close_history))
+        cached = self._bar_counts.get(code)
+        if cached is None or cached[0] != key:
+            cached = (key, int(np.isfinite(state.close_history).sum()) + 1)
+            self._bar_counts[code] = cached
+        return cached[1]
+
+    @staticmethod
+    def _quote_key(frames: dict[str, pd.DataFrame], code: str) -> tuple[float | None, ...]:
+        last = frames["close"].index[-1]
+        values = []
+        for field in ("open", "high", "low", "close"):
+            value = frames[field].loc[last, code]
+            values.append(float(value) if pd.notna(value) else None)
+        return tuple(values)
+
+    @staticmethod
+    def _last_value(frame: pd.DataFrame, code: str, last: Any) -> float:
+        value = frame.loc[last, code]
+        return float(value or 0.0)
+
+    def _compute_missing(
+        self,
+        frames: dict[str, pd.DataFrame],
+        fast_missing: set[str],
+        ma_missing: set[str],
+        wanted: set[str],
+    ) -> None:
+        if fast_missing:
+            codes = sorted(fast_missing)
+            sub = {field: frame.loc[:, codes] for field, frame in frames.items()}
+            O, H, L, C = (sub[field] for field in ("open", "high", "low", "close"))
+            last = C.index[-1]
+            mac = build_d_class_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
+            kdj = build_kdj_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
+            bottom = build_bottom_fishing_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
+            for code in codes:
+                entry = self._entries.setdefault(code, {})
+                entry["mac_total"] = self._last_value(mac["mac_total"], code, last)
+                entry["r_condition"] = bool(kdj["r_condition"].loc[last, code])
+                entry["j_overbought_factor"] = bool(kdj["j_overbought_factor"].loc[last, code])
+                entry["bottom_fishing_score"] = self._last_value(bottom["bottom_fishing_score"], code, last)
+                entry["kline_bottom"] = self._last_value(bottom["kline_bottom"], code, last)
+                entry["top_escape_score"] = self._last_value(bottom["top_escape_score"], code, last)
+            del mac, kdj, bottom, sub, O, H, L, C
+
+        if "tdx_five_day_level6_no_concentration" in wanted and ma_missing:
+            codes = sorted(ma_missing)
+            sub_close = frames["close"].loc[:, codes]
+            last = sub_close.index[-1]
+            ma = build_ma_class_zxw_bundle(C=sub_close)["factor_dfs"]
+            for code in codes:
+                self._entries.setdefault(code, {})["ma_class"] = self._last_value(ma["ma_class_zxw"], code, last)
+            del ma, sub_close
+
+    def get_components(
+        self,
+        frames: dict[str, pd.DataFrame],
+        states: dict[str, CodeRuntimeState],
+        codes: list[str],
+        wanted: set[str],
+        generation: int,
+    ) -> dict[str, dict[str, Any]]:
+        if self._generation != generation:
+            self._entries.clear()
+            self._generation = generation
+        fast_fields = {"mac_total", "r_condition", "j_overbought_factor",
+                       "bottom_fishing_score", "kline_bottom", "top_escape_score"}
+        fast_missing: set[str] = set()
+        ma_missing: set[str] = set()
+        for code in codes:
+            entry = self._entries.setdefault(code, {})
+            key = (self._quote_key(frames, code), states[code].state_date,
+                   len(states[code].history_dates), float(states[code].last_adj_factor or 1.0))
+            if entry.get("_key") != key:
+                entry.clear()
+                entry["_key"] = key
+            if not fast_fields.issubset(entry):
+                fast_missing.add(code)
+            if "tdx_five_day_level6_no_concentration" in wanted and "ma_class" not in entry:
+                ma_missing.add(code)
+        self._compute_missing(frames, fast_missing, ma_missing, wanted)
+        return {code: self._entries[code] for code in codes}
+
+    def clear(self) -> None:
+        self._entries.clear()
+        self._generation = None
+        self._bar_counts.clear()
+
+
+def _hong_state_signature(states: dict[str, CodeRuntimeState]) -> str:
+    digest = hashlib.sha256()
+    for code, state in sorted(states.items()):
+        digest.update(_json_dumps([code, state.state_date, state.last_adj_factor,
+                                  state.history_dates[-1000:]]).encode("utf-8"))
+        digest.update(np.asarray(state.low_history[-1000:], dtype="<f8").tobytes())
+    return digest.hexdigest()
+
+
+def build_hong_preparation(states: dict[str, CodeRuntimeState]) -> dict:
+    """复制洪抄底六类新低的窗口口径；每股单独准备，不使用矩阵补齐行计数。"""
+    minima = {}
+    counts = {name: 0 for name in HONG_BOTTOM_WINDOWS}
+    for code, state in states.items():
+        lows = np.asarray(state.low_history, dtype=float)
+        # 保留源数据中的有限零价，与原公式 LLV 一致；不补零或合成历史。
+        lows = lows[np.isfinite(lows)]
+        values = {}
+        for name, window in HONG_BOTTOM_WINDOWS.items():
+            value = float(np.min(lows[-window:])) if len(lows) >= window else None
+            values[name] = value
+            counts[name] += value is not None
+        minima[code] = values
+    return {"version": 1, "state_signature": _hong_state_signature(states),
+            "minima_signature": hashlib.sha256(_json_dumps(minima).encode("utf-8")).hexdigest(),
+            "code_count": len(states), "ready_counts": counts, "minima": minima}
+
+
+def hong_preparation_path(state_db: str | Path) -> Path:
+    path = Path(state_db)
+    return path.with_name(path.stem + "_hong_windows.json")
+
+
+def save_hong_preparation(state_db: str | Path, states: dict[str, CodeRuntimeState], *, trading_day: str) -> dict:
+    payload = {**build_hong_preparation(states), "trading_day": trading_day}
+    target = hong_preparation_path(state_db)
+    raw = _json_dumps(payload).encode("utf-8")
+    if target.exists() and target.read_bytes() == raw:
+        print(f"[HONG_UNCHANGED] codes={len(states)} path={target}", flush=True)
+        return payload
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if json.loads(temporary.read_text(encoding="utf-8")) != payload:
+            raise ValueError("洪底盘前窗口缓存验收失败")
+        os.replace(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    print(f"[HONG_PREPARED] codes={len(states)} bytes={len(raw)} ready={payload['ready_counts']}", flush=True)
+    return payload
+
+
+def load_hong_preparation(state_db: str | Path, states: dict[str, CodeRuntimeState]) -> dict:
+    try:
+        payload = json.loads(hong_preparation_path(state_db).read_text(encoding="utf-8"))
+        if (payload.get("version") == 1 and payload.get("state_signature") == _hong_state_signature(states)
+                and payload.get("minima_signature") == hashlib.sha256(_json_dumps(payload["minima"]).encode("utf-8")).hexdigest()
+                and set(payload["minima"]) == set(states)
+                and all(set(values) == set(HONG_BOTTOM_WINDOWS)
+                        and all(v is None or (isinstance(v, (float, int)) and math.isfinite(v) and v >= 0)
+                                for v in values.values()) for values in payload["minima"].values())):
+            # 覆盖数重新从窗口结果统计，不信任独立计数字段。
+            payload["ready_counts"] = {name: sum(v[name] is not None for v in payload["minima"].values())
+                                       for name in HONG_BOTTOM_WINDOWS}
+            return payload
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    # 兼容旧状态库；仅在加载时从已验收历史构建内存窗口，不在盘中改写主状态库。
+    return build_hong_preparation(states)
+
+
 def ensure_state_schema(db_path: str | Path) -> None:
     conn = _connect_sqlite(db_path)
     try:
@@ -280,6 +577,7 @@ def save_runtime_states(
             "trading_day": trading_day,
             "state_date": max(state_dates) if state_dates else "",
             "adjust_mode": "backward",
+            "adjustment_reader_version": ADJUSTMENT_READER_VERSION,
             "code_count": str(len(rows)),
             "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
@@ -397,44 +695,55 @@ def _positive(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.fillna(0.0).astype(float) > 0.0
 
 
-def default_fast_signal_provider_factory(states: dict[str, CodeRuntimeState]) -> Callable[[list[dict[str, Any]]], dict[str, dict[str, bool]]]:
+def default_fast_signal_provider_factory(
+    states: dict[str, CodeRuntimeState],
+    selected_signals=None,
+    *,
+    frame_cache: _HistoricalFrameCache | None = None,
+    component_cache: _FastSignalComponentCache | None = None,
+) -> Callable[[list[dict[str, Any]]], dict[str, dict[str, bool]]]:
+    wanted = set(SIGNAL_NAMES if selected_signals is None else selected_signals)
+    cache = frame_cache or _HistoricalFrameCache()
+    _fast_components = component_cache or _FastSignalComponentCache()
     def provider(quotes: list[dict[str, Any]]) -> dict[str, dict[str, bool]]:
         quotes_by_code = {str(q.get("htsc_code", "")).upper(): q for q in quotes}
         codes = [code for code in quotes_by_code if code in states]
         if not codes:
             return {}
-        O = _frame_for_codes(states, quotes_by_code, codes, "open")
-        H = _frame_for_codes(states, quotes_by_code, codes, "high")
-        L = _frame_for_codes(states, quotes_by_code, codes, "low")
-        C = _frame_for_codes(states, quotes_by_code, codes, "close")
-        mac = build_d_class_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
-        kdj = build_kdj_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
-        bottom = build_bottom_fishing_factor_bundle(O=O, H=H, L=L, C=C)["factor_dfs"]
-        ma = build_ma_class_zxw_bundle(C=C)["factor_dfs"]
-        last = C.index[-1]
+        frames = cache.get_frames(states, quotes_by_code, codes)
+        O, H, L, C = (frames[field] for field in ("open", "high", "low", "close"))
+        components = _fast_components.get_components(
+            frames, states, codes, wanted, cache.generation
+        )
         out: dict[str, dict[str, bool]] = {}
         for code in codes:
-            mac_total = float(mac["mac_total"].loc[last, code] or 0.0)
-            r_condition = bool(kdj["r_condition"].loc[last, code])
-            j_overbought = bool(kdj["j_overbought_factor"].loc[last, code])
-            bottom_score = float(bottom["bottom_fishing_score"].loc[last, code] or 0.0)
-            kline_bottom = float(bottom["kline_bottom"].loc[last, code] or 0.0)
-            top_escape = float(bottom["top_escape_score"].loc[last, code] or 0.0)
-            ma_class = float(ma["ma_class_zxw"].loc[last, code] or 0.0)
-            bar_count = int(np.isfinite(states[code].close_history).sum()) + 1
+            values = components[code]
+            mac_total = float(values.get("mac_total", 0.0))
+            r_condition = bool(values.get("r_condition", False))
+            j_overbought = bool(values.get("j_overbought_factor", False))
+            bottom_score = float(values.get("bottom_fishing_score", 0.0))
+            kline_bottom = float(values.get("kline_bottom", 0.0))
+            top_escape = float(values.get("top_escape_score", 0.0))
+            ma_class = float(values.get("ma_class", 0.0))
+            bar_count = _fast_components.bar_count(code, states[code])
             out[code] = {
-                "total_buy_base": mac_total > 0.0 and r_condition and bottom_score > 0.0,
+                "total_buy_base": "total_buy_signal" in wanted and mac_total > 0.0 and r_condition and bottom_score > 0.0,
                 "tdx_base": (
-                    mac_total > 0.0
+                    "tdx_five_day_level6_no_concentration" in wanted and mac_total > 0.0
                     and kline_bottom > 0.0
                     and ma_class > 0.0
                     and r_condition
                     and bar_count >= 250
                 ),
-                "sell_base": mac_total > 0.0 and top_escape > 0.0 and j_overbought,
+                "sell_base": "sell_factor_1_5_120" in wanted and mac_total > 0.0 and top_escape > 0.0 and j_overbought,
             }
         return out
 
+    def clear_cache() -> None:
+        cache.clear()
+        _fast_components.clear()
+
+    provider.clear_cache = clear_cache  # type: ignore[attr-defined]
     return provider
 
 
@@ -443,10 +752,15 @@ def _compute_selected_chip_outputs(
     quote: dict[str, Any],
     now: datetime,
 ) -> dict[str, float]:
+    # 新股行情可先入状态；股本/筹码尚未就绪时不伪造筹码确认信号。
+    if not state.chip.size or state.chip_n_bins <= 0 or not np.isfinite(state.float_shares) or state.float_shares <= 0:
+        return {"concentration_total_score": 0.0, "chip_peak_score": 0.0, "turnover_estimate": 0.0}
     adj_factor = float(state.last_adj_factor or 1.0)
     high = float(quote.get("high") or quote.get("last_price") or math.nan) * adj_factor
     low = float(quote.get("low") or quote.get("last_price") or math.nan) * adj_factor
     close = float(quote.get("last_price") or math.nan) * adj_factor
+    if not all(np.isfinite(value) and value > 0 for value in (high, low, close)):
+        return {"concentration_total_score": 0.0, "chip_peak_score": 0.0, "turnover_estimate": 0.0}
     volume = float(quote.get("pvolume", quote.get("volume")) or 0.0)
     turnover = estimate_full_day_turnover(volume, state.float_shares, now)
     chip, base_low, n_bins = _update_chip_one_day_py(
@@ -546,6 +860,10 @@ def default_chip_provider_factory(states: dict[str, CodeRuntimeState]) -> Callab
 
 
 def default_sell_volume_provider_factory(states: dict[str, CodeRuntimeState]) -> Callable[[list[str], list[dict[str, Any]]], dict[str, bool]]:
+    # The prior-volume average is historical-only.  Keep it per stock; only the
+    # current five-bar window changes with each quote.
+    history_cache: dict[str, tuple[tuple[str, int], float, np.ndarray]] = {}
+
     def provider(codes: list[str], quotes: list[dict[str, Any]]) -> dict[str, bool]:
         quotes_by_code = {str(q.get("htsc_code", "")).upper(): q for q in quotes}
         out: dict[str, bool] = {}
@@ -556,12 +874,18 @@ def default_sell_volume_provider_factory(states: dict[str, CodeRuntimeState]) ->
                 out[code] = False
                 continue
             current_volume = float(quote.get("pvolume", quote.get("volume")) or 0.0)
-            values = np.append(state.volume_history[-124:], current_volume)
-            recent_avg = float(np.nanmean(values[-5:]))
-            prior_avg = float(np.nanmean(values[-125:-5]))
+            cache_key = (state.state_date, len(state.volume_history))
+            cached = history_cache.get(code)
+            if cached is None or cached[0] != cache_key:
+                history = np.asarray(state.volume_history[-124:], dtype=float)
+                cached = (cache_key, float(np.nanmean(history[:-4])), history[-4:].copy())
+                history_cache[code] = cached
+            _, prior_avg, recent_tail = cached
+            recent_avg = float(np.nanmean(np.append(recent_tail, current_volume)))
             out[code] = bool(np.isfinite(prior_avg) and prior_avg > 0 and recent_avg > prior_avg * 1.5)
         return out
 
+    provider.clear_cache = history_cache.clear  # type: ignore[attr-defined]
     return provider
 
 
@@ -580,43 +904,91 @@ class RealtimeFactorEngine:
         self.chip_provider = chip_provider
         self.sell_volume_provider = sell_volume_provider
         self.states = states or {}
+        self.hong_preparation = None
+        self.selectable_fast_provider = False
+        self._frame_cache = _HistoricalFrameCache()
+        self._fast_provider_cache: dict[tuple[str, ...], Callable] = {}
+        self._fast_components = _FastSignalComponentCache()
 
     @classmethod
     def from_state_db(cls, state_db_path: str | Path) -> "RealtimeFactorEngine":
         states = load_runtime_states(state_db_path)
         codes = sorted(states)
-        return cls(
+        engine = cls(
             code_order=codes,
             fast_signal_provider=default_fast_signal_provider_factory(states),
             chip_provider=default_chip_provider_factory(states),
             sell_volume_provider=default_sell_volume_provider_factory(states),
             states=states,
         )
+        engine.hong_preparation = load_hong_preparation(state_db_path, states)
+        engine.selectable_fast_provider = True
+        return engine
+
+    def release_memory(self) -> None:
+        """Release session-only input/provider caches when calculation stops."""
+        self._frame_cache.clear()
+        self._fast_provider_cache.clear()
+        self._fast_components.clear()
+        clear_sell_cache = getattr(self.sell_volume_provider, "clear_cache", None)
+        if callable(clear_sell_cache):
+            clear_sell_cache()
+        self.hong_preparation = None
+        self.states.clear()
+        self.code_order.clear()
+
+    def set_history_alignment(self, reference_codes: list[str] | None) -> None:
+        self._frame_cache.set_reference_codes(self.states, reference_codes)
+
+    def _get_fast_provider(self, selected: set[str]) -> Callable:
+        key = tuple(sorted(selected))
+        provider = self._fast_provider_cache.get(key)
+        if provider is None:
+            provider = default_fast_signal_provider_factory(
+                self.states,
+                selected,
+                frame_cache=self._frame_cache,
+                component_cache=self._fast_components,
+            )
+            self._fast_provider_cache[key] = provider
+        return provider
 
     def evaluate_round(
         self,
         *,
         quotes: list[dict[str, Any]],
         now: datetime,
+        selected_signals: Iterable[str] | None = None,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         start = time.perf_counter()
         quotes_by_code = {str(q.get("htsc_code", "")).upper(): q for q in quotes}
-        fast = self.fast_signal_provider(quotes)
-        total_buy_candidates = [code for code, flags in fast.items() if flags.get("total_buy_base")]
-        tdx_candidates = [code for code, flags in fast.items() if flags.get("tdx_base")]
-        sell_candidates = [code for code, flags in fast.items() if flags.get("sell_base")]
+        selected = set(SIGNAL_NAMES if selected_signals is None else selected_signals)
+        if selected - set(TRACKABLE_SIGNAL_NAMES):
+            raise ValueError("存在未支持的盘中信号")
+        if selected.intersection(SIGNAL_NAMES):
+            provider = (self._get_fast_provider(selected)
+                        if self.selectable_fast_provider else self.fast_signal_provider)
+            fast = provider(quotes)
+        else:
+            fast = {}
+        hong_selected = selected.intersection(HONG_BOTTOM_WINDOWS)
+        if hong_selected and self.hong_preparation is None:
+            self.hong_preparation = build_hong_preparation(self.states)
+        total_buy_candidates = [code for code, flags in fast.items() if "total_buy_signal" in selected and flags.get("total_buy_base")]
+        tdx_candidates = [code for code, flags in fast.items() if "tdx_five_day_level6_no_concentration" in selected and flags.get("tdx_base")]
+        sell_candidates = [code for code, flags in fast.items() if "sell_factor_1_5_120" in selected and flags.get("sell_base")]
         chip_candidates = sorted(set(total_buy_candidates) | set(tdx_candidates))
         chip = self.chip_provider(chip_candidates, quotes, now) if chip_candidates else {}
         sell_volume = self.sell_volume_provider(sell_candidates, quotes) if sell_candidates else {}
         events: list[dict[str, Any]] = []
         snapshot_values: dict[tuple[str, str], float] = {}
-        for code in sorted(fast):
+        for code in sorted(set(fast) | (set(quotes_by_code).intersection(self.states) if hong_selected else set())):
             quote = quotes_by_code.get(code, {})
             source_ts = quote.get("ts")
             last_price = quote.get("last_price")
             volume = quote.get("pvolume", quote.get("volume"))
             turnover_estimate = chip.get(code, {}).get("turnover_estimate")
-            flags = fast[code]
+            flags = fast.get(code, {})
             chip_values = chip.get(code, {})
             total_buy = False
             if flags.get("total_buy_base"):
@@ -641,12 +1013,21 @@ class RealtimeFactorEngine:
                 "sell_factor_1_5_120": float(sell_signal),
             }.items():
                 snapshot_values[(code, name)] = value
-            for signal_name, signal_value in (
+            signal_values = dict((
                 ("tdx_five_day_level6_no_concentration", tdx_five),
                 ("total_buy_signal", total_buy),
                 ("sell_factor_1_5_120", sell_signal),
-            ):
-                if not signal_value:
+            ))
+            if hong_selected:
+                state = self.states[code]
+                low = float(quote.get("low") or math.nan) * float(state.last_adj_factor)
+                for name in hong_selected:
+                    threshold = self.hong_preparation["minima"][code][name]
+                    value = bool(threshold is not None and math.isfinite(low) and low > 0 and low <= threshold)
+                    signal_values[name] = value
+                    snapshot_values[(code, name)] = float(value)
+            for signal_name, signal_value in signal_values.items():
+                if signal_name not in selected or not signal_value:
                     continue
                 events.append(
                     {
@@ -678,4 +1059,5 @@ class RealtimeFactorEngine:
             "signal_count": len(events),
             "snapshot_values": snapshot_values,
             "calc_elapsed_ms": elapsed_ms,
+            "hong_ready_counts": self.hong_preparation["ready_counts"] if self.hong_preparation else {},
         }

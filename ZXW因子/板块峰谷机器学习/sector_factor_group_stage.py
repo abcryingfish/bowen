@@ -17,6 +17,7 @@ DEFAULT_PANEL_PATH = Path(r"D:\database\sector_peak_valley_ml\panel\panel.parque
 DEFAULT_MARKET_PATH = Path(r"D:\database\index_data_daily")
 DEFAULT_STOCK_PATH = Path(r"D:\database\stock_basic_data_daily")
 DEFAULT_ADJ_PATH = Path(r"D:\database\stock_adj_daily\adj_factor_daily")
+DEFAULT_ADJ_EVENT_PATH = Path(r"D:\database\stock_adj_daily_raw")
 DEFAULT_SIGNAL_PATH = Path(r"D:\database\signal_daily")
 DEFAULT_CONSTITUENT_SNAPSHOT_PATH = Path(
     r"D:\database\sector_information\constituent_snapshots_eligible"
@@ -214,6 +215,24 @@ def load_latest_members(snapshot_path: Path, sector_codes: set[str]) -> pd.DataF
     return members.sort_values(["sector_code", "stock_code"]).reset_index(drop=True)
 
 
+def load_adjustment_event_codes(event_path: Path) -> pd.DataFrame:
+    """原始事件库仅用于区分无事件股票，不为其补写复权记录。"""
+    if not list(event_path.glob("year=*/month=*/merged.parquet")):
+        raise FileNotFoundError(f"无法确认无事件股票：原始复权事件库不存在或没有分区: {event_path}")
+    with duckdb.connect() as con:
+        return con.execute(
+            """SELECT UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS stock_code,
+                      CASE WHEN COUNT(*) FILTER (WHERE TRY_CAST(event_date AS DATE) IS NULL) > 0
+                           THEN error('原始复权事件日期非法，无法判断无事件区间')
+                           ELSE MIN(CAST(event_date AS DATE)) + INTERVAL 1 DAY
+                      END AS first_effective_date
+               FROM read_parquet(?, union_by_name=true, hive_partitioning=true)
+               WHERE htsc_code IS NOT NULL AND TRIM(CAST(htsc_code AS VARCHAR)) <> ''
+               GROUP BY 1""",
+            [_glob(event_path)],
+        ).df()
+
+
 def _constituent_year_sql() -> str:
     return """
         WITH raw_prices AS (
@@ -234,24 +253,42 @@ def _constituent_year_sql() -> str:
             SELECT
                 UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS stock_code,
                 CAST(time AS DATE) AS time,
-                MAX(TRY_CAST(adj_factor AS DOUBLE)) AS adj_factor
+                MAX(TRY_CAST(adj_factor AS DOUBLE)) AS adj_factor,
+                COUNT(*) AS adj_rows,
+                COUNT(*) FILTER (WHERE TRY_CAST(adj_factor AS DOUBLE) IS NULL
+                    OR NOT isfinite(TRY_CAST(adj_factor AS DOUBLE))
+                    OR TRY_CAST(adj_factor AS DOUBLE) <= 0) AS invalid_rows
             FROM read_parquet(?, hive_partitioning=true, union_by_name=true)
             WHERE CAST(time AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
               AND UPPER(TRIM(CAST(htsc_code AS VARCHAR))) IN (
                   SELECT DISTINCT stock_code FROM members
               )
             GROUP BY 1, 2
+        ), adjusted AS (
+            SELECT p.*, (e.stock_code IS NULL OR p.time < e.first_effective_date) AS no_event,
+                CASE
+                    WHEN (e.stock_code IS NULL OR p.time < e.first_effective_date)
+                         AND a.stock_code IS NULL THEN 1.0
+                    WHEN a.adj_rows = 1 AND a.invalid_rows = 0
+                         AND ((e.stock_code IS NOT NULL AND p.time >= e.first_effective_date)
+                              OR a.adj_factor = 1.0)
+                        THEN a.adj_factor
+                    ELSE error('成分股复权异常（有事件缺日/非法或重复日值/无事件非1倍率）: '
+                               || p.stock_code || ' ' || CAST(p.time AS VARCHAR))
+                END AS effective_adj_factor
+            FROM raw_prices p
+            LEFT JOIN adj a USING (stock_code, time)
+            LEFT JOIN adjustment_event_codes e USING (stock_code)
         ), raw AS (
             SELECT
                 p.stock_code,
                 p.time,
-                p.close * a.adj_factor AS close,
-                p.high * a.adj_factor AS high,
-                p.low * a.adj_factor AS low,
-                p.trading_value
-            FROM raw_prices p
-            INNER JOIN adj a USING (stock_code, time)
-            WHERE a.adj_factor IS NOT NULL AND a.adj_factor > 0
+                p.close * p.effective_adj_factor AS close,
+                p.high * p.effective_adj_factor AS high,
+                p.low * p.effective_adj_factor AS low,
+                p.trading_value,
+                p.no_event
+            FROM adjusted p
         ), lagged AS (
             SELECT *,
                 close / LAG(close, 1) OVER w - 1.0 AS return_1d,
@@ -301,6 +338,7 @@ def _constituent_year_sql() -> str:
         SELECT
             htsc_code,
             time,
+            COUNT(*) FILTER (WHERE no_event) AS no_event_stock_count,
             AVG(CASE WHEN return_1d > 0 THEN 1.0 ELSE 0.0 END) FILTER (WHERE return_1d IS NOT NULL) AS constituent_up_ratio_1d,
             AVG(CASE WHEN return_1d < 0 THEN 1.0 ELSE 0.0 END) FILTER (WHERE return_1d IS NOT NULL) AS constituent_down_ratio_1d,
             AVG(CASE WHEN return_5d > 0 THEN 1.0 ELSE 0.0 END) FILTER (WHERE return_5d IS NOT NULL) AS constituent_positive_return_ratio_5d,
@@ -338,6 +376,7 @@ def build_constituent_groups(
     members: pd.DataFrame,
     stock_path: Path,
     adj_path: Path,
+    adj_event_path: Path = DEFAULT_ADJ_EVENT_PATH,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     min_date = panel["time"].min()
     max_date = panel["time"].max()
@@ -351,6 +390,7 @@ def build_constituent_groups(
     with duckdb.connect() as con:
         con.register("members", members)
         con.register("member_counts", member_counts)
+        con.register("adjustment_event_codes", load_adjustment_event_codes(adj_event_path))
         con.execute("PRAGMA threads=4")
         for year in range(min_date.year, max_date.year + 1):
             output_start = max(min_date, pd.Timestamp(year=year, month=1, day=1))
@@ -377,6 +417,14 @@ def build_constituent_groups(
     combined = base_keys.merge(combined, on=KEYS, how="left", validate="one_to_one")
     breadth = combined[[*KEYS, "sector_family", *BREADTH_FEATURES]].copy()
     leader = combined[[*KEYS, "sector_family", *LEADER_FEATURES]].copy()
+    adjustment_audit = {
+        "policy": "no_event_uses_raw_price; event_stock_requires_valid_daily_factor",
+        "event_source": str(adj_event_path),
+        "no_event_member_observations": int(combined["no_event_stock_count"].sum()),
+        "adjustment_anomaly_count": 0,
+    }
+    breadth.attrs["adjustment_audit"] = adjustment_audit
+    leader.attrs["adjustment_audit"] = adjustment_audit
     return breadth, leader
 
 
@@ -546,6 +594,7 @@ def build_all_groups(
     panel_path: Path = DEFAULT_PANEL_PATH,
     stock_path: Path = DEFAULT_STOCK_PATH,
     adj_path: Path = DEFAULT_ADJ_PATH,
+    adj_event_path: Path = DEFAULT_ADJ_EVENT_PATH,
     signal_path: Path = DEFAULT_SIGNAL_PATH,
     constituent_snapshot_path: Path = DEFAULT_CONSTITUENT_SNAPSHOT_PATH,
     config_path: Path = DEFAULT_CONFIG_PATH,
@@ -562,7 +611,7 @@ def build_all_groups(
     technical = select_existing_group(panel, config, "technical_trend")
     sideways = select_existing_group(panel, config, "sideways_volatility")
     relative = build_relative_strength(panel)
-    breadth, leader = build_constituent_groups(panel, members, stock_path, adj_path)
+    breadth, leader = build_constituent_groups(panel, members, stock_path, adj_path, adj_event_path)
     hot, available_hot_factors = build_hot_sentiment(panel, members, signal_path)
 
     groups = {
@@ -596,7 +645,8 @@ def build_all_groups(
         "limit_ratio_method": "approximate_close_at_limit_proxy_without_historical_st_or_ipo_rules",
         "hot_rank_policy": "history_rank=1 is most popular; popularity_strength is reversed ascending percentile so lower rank receives higher strength",
         "hot_rank_change_policy": "short-term stock rank movement aggregated by sector; prior_rank - current_rank is positive when popularity improves, using 1/3/5 prior sentiment observations",
-        "constituent_price_adjustment": "raw_ohlc_multiplied_by_adj_factor_daily",
+        "constituent_price_adjustment": "raw_ohlc_once_adjusted; no_event_multiplier_1",
+        "adjustment_audit": breadth.attrs["adjustment_audit"],
         "available_hot_factor_ids": available_hot_factors,
         "hot_model_split_policy": "chronological_first_half_train_second_half_test",
         "groups": audits,
@@ -618,6 +668,7 @@ def main() -> None:
     parser.add_argument("--panel-path", type=Path, default=DEFAULT_PANEL_PATH)
     parser.add_argument("--stock-path", type=Path, default=DEFAULT_STOCK_PATH)
     parser.add_argument("--adj-path", type=Path, default=DEFAULT_ADJ_PATH)
+    parser.add_argument("--adj-event-path", type=Path, default=DEFAULT_ADJ_EVENT_PATH)
     parser.add_argument("--signal-path", type=Path, default=DEFAULT_SIGNAL_PATH)
     parser.add_argument(
         "--constituent-snapshot-path",

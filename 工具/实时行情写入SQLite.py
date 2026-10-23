@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -12,6 +13,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from contextlib import contextmanager
 
 from xtquant import xtdata
 
@@ -445,6 +447,8 @@ def write_tick_batch(
     build_sec = time.perf_counter() - build_start
     written = 0
     write_sec = 0.0
+    write_stats = {"snapshot_sec": 0.0, "latest_sec": 0.0, "commit_sec": 0.0}
+    queued_snapshot_rows = 0
     if rows:
         try:
             queued_snapshot_rows = 0
@@ -493,7 +497,13 @@ def run_loop(
     interval_seconds: float,
     snapshot_interval_seconds: float,
     once: bool = False,
+    stop_event: threading.Event | None = None,
+    ready_file: Path | None = None,
 ) -> None:
+    stop_event = stop_event if stop_event is not None else threading.Event()
+    trading_day = datetime.now().date()
+    if stop_event.is_set():
+        return
     ensure_schema(db_path)
     snapshot_worker = SnapshotFlushWorker(db_path, snapshot_interval_seconds)
     snapshot_worker.start()
@@ -505,10 +515,15 @@ def run_loop(
 
     round_no = 0
     try:
-        while True:
+        while not stop_event.is_set():
+            if datetime.now().date() != trading_day or is_after_realtime_stop_time():
+                print("[OK] 已收盘或跨日，停止实时行情写入。", flush=True)
+                break
             round_no += 1
             start = time.perf_counter()
             tick_data = fetch_full_tick(stock_list)
+            if stop_event.is_set():
+                break
             fetch_sec = time.perf_counter() - start
             fetched = len(tick_data)
             written, skipped, stats = write_tick_batch(
@@ -518,6 +533,8 @@ def run_loop(
                 write_snapshots=True,
                 snapshot_worker=snapshot_worker,
             )
+            if written and ready_file is not None and not ready_file.exists():
+                ready_file.write_text(str(os.getpid()), encoding="utf-8")
             elapsed = time.perf_counter() - start
             now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             print(
@@ -533,7 +550,7 @@ def run_loop(
                 break
             sleep_sec = max(0.0, interval_seconds - elapsed)
             if sleep_sec:
-                time.sleep(sleep_sec)
+                stop_event.wait(sleep_sec)
     finally:
         snapshot_worker.stop()
 
@@ -551,7 +568,49 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--once", action="store_true", help="只获取并写入一轮，用于测试")
     parser.add_argument("--codes", nargs="*", default=None, help="手动指定股票代码；不传则取 xtquant 板块 沪深A股")
+    parser.add_argument("--stop-on-stdin", action="store_true", help="由网页托管：标准输入关闭或收到 stop 时正常退出")
+    parser.add_argument("--ready-file", type=Path, default=None, help="托管进程首次行情提交成功后的就绪标记")
     return parser.parse_args()
+
+
+@contextmanager
+def writer_lock(db_path: Path):
+    """同一目标缓存只允许一个采集入口；进程退出时系统自动释放锁。"""
+    lock_path = db_path.resolve().with_suffix(".writer.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as handle:
+        handle.seek(0, 2)
+        if handle.tell() == 0:
+            handle.write(b"0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise RuntimeError("该行情缓存已有采集进程，请先关闭外部采集，再使用页面开关") from exc
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def watch_stdin_stop(stop_event: threading.Event) -> None:
+    try:
+        for line in sys.stdin:
+            if line.strip().lower() == "stop":
+                break
+    finally:
+        # 父服务异常退出也会关闭管道，避免遗留独立采集进程。
+        stop_event.set()
 
 
 def main() -> None:
@@ -561,17 +620,23 @@ def main() -> None:
         print("[OK] 当前时间已到 15:05 后，实时行情写入脚本自动退出。")
         return
 
-    if args.codes:
-        stock_list = sorted({normalize_code(code) for code in args.codes if str(code).strip()})
-    else:
-        stock_list = load_sector_stocks(args.sector_name)
-    run_loop(
-        db_path,
-        stock_list,
-        max(float(args.interval_sec), 0.1),
-        max(float(args.snapshot_interval_sec), 0.0),
-        once=bool(args.once),
-    )
+    stop_event = threading.Event()
+    if args.stop_on_stdin:
+        threading.Thread(target=watch_stdin_stop, args=(stop_event,), daemon=True).start()
+    with writer_lock(db_path):
+        if stop_event.is_set():
+            return
+        if args.codes:
+            stock_list = sorted({normalize_code(code) for code in args.codes if str(code).strip()})
+        else:
+            stock_list = load_sector_stocks(args.sector_name)
+        run_loop(
+            db_path,
+            stock_list,
+            max(float(args.interval_sec), 0.1),
+            max(float(args.snapshot_interval_sec), 0.0),
+            once=bool(args.once), stop_event=stop_event, ready_file=args.ready_file,
+        )
 
 
 if __name__ == "__main__":

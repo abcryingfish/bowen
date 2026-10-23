@@ -1,0 +1,4 @@
+# Keep CMD launchers compatible with their UTF-8 console setup.
+[可视化/*.bat]
+charset = utf-8
+end_of_line = crlf

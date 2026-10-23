@@ -1850,6 +1850,14 @@ _standard_market_source_code_set = _source_code_set - _sector_source_code_set
 _today_dt = pd.Timestamp(datetime.now().date()).floor("D")
 _source_end_dt = pd.Timestamp(_source_max_dt).floor("D")
 END_DATE = min(_today_dt, _source_end_dt).strftime("%Y-%m-%d")
+_requested_end_raw = os.environ.get("ZXW_END_DATE", "").strip()
+if _requested_end_raw:
+    _requested_end = pd.Timestamp(_normalize_date_str(_requested_end_raw)).floor("D")
+    if _requested_end > min(_today_dt, _source_end_dt):
+        raise ValueError(f"指定终点超过可用行情终点: {_requested_end.date()}")
+    if REPAIR_MODE and _requested_end != pd.Timestamp(REPAIR_END_DATE).floor("D"):
+        raise ValueError("ZXW_END_DATE 与 ZXW_REPAIR_END_DATE 必须一致")
+    END_DATE = _requested_end.strftime("%Y-%m-%d")
 if REPAIR_MODE:
     _repair_start_dt = pd.Timestamp(REPAIR_START_DATE).floor("D")
     _repair_end_dt = pd.Timestamp(REPAIR_END_DATE).floor("D")
@@ -2173,7 +2181,7 @@ print("视图创建完成：", VIEW_NAME)
 print("数据路径：", MARKET_DAILY_SOURCE_PATHS)
 print("有效日线数据源：", MARKET_DAILY_SOURCE_GLOBS)
 print(f"运行模式: {RUN_MODE}（自动缺失检测补写）")
-print(f"目标区间: {START_DATE} ~ {END_DATE}（终点=运行当日）")
+print(f"目标区间: {START_DATE} ~ {END_DATE}（终点=本轮固定日期）")
 print(f"整批完成水位: {BATCH_COMPLETE_DATE.date() if BATCH_COMPLETE_DATE is not None else '未初始化'}")
 print(f"预估执行bundle: {_bundles_for_query}")
 print(f"查询起点(含回看): {QUERY_START_DATE}")

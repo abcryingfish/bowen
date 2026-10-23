@@ -1,0 +1,8 @@
+{
+  "note": "训练与推理必须使用同一权重配置。提高权重不保证模型使用该信息，需通过局部响应和消融验证。",
+  "profiles": {
+    "balanced": {"market": 1.0, "probability": 1.0, "position": 1.0, "pnl": 1.0, "cost": 1.0, "risk": 1.0, "time": 1.0},
+    "pnl_cost_2x": {"market": 1.0, "probability": 1.0, "position": 1.0, "pnl": 2.0, "cost": 2.0, "risk": 1.5, "time": 1.0},
+    "pnl_cost_4x": {"market": 1.0, "probability": 1.0, "position": 1.0, "pnl": 4.0, "cost": 3.0, "risk": 1.5, "time": 1.0}
+  }
+}

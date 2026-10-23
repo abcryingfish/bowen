@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -46,7 +47,130 @@ TOTAL_RECORD_DIR = Path(r"D:\database\total_record")
 RUN_TAG = datetime.now().strftime("%Y%m%d_%H%M")
 
 
-class FactorPandasData(bt.feeds.PandasData):
+class FastPandasData(bt.feeds.PandasData):
+    """按列缓存读取，保留原生 PandasData 的字段映射、日期和缺失值语义。"""
+
+    def start(self):
+        super().start()
+        self._array_columns = None
+        self._array_dates = None
+
+    def _load(self):
+        self._idx += 1
+        if self._idx >= len(self.p.dataname):
+            return False
+        if self._array_columns is None:
+            frame = self.p.dataname
+            self._array_columns = [
+                (getattr(self.lines, name), frame.iloc[:, index].to_numpy(copy=False))
+                for name, index in self._colmapping.items()
+                if name != "datetime" and index is not None
+            ]
+            date_index = self._colmapping["datetime"]
+            dates = frame.index if date_index is None else frame.iloc[:, date_index]
+            self._array_dates = [bt.date2num(stamp.to_pydatetime()) for stamp in dates]
+        for line, values in self._array_columns:
+            line[0] = values[self._idx]
+        self.lines.datetime[0] = self._array_dates[self._idx]
+        return True
+
+    def preload(self):
+        super().preload()
+        reporter = getattr(self, "_feed_load_reporter", None)
+        if reporter is not None:
+            reporter.loaded(self._name)
+
+
+def iter_code_frames(target_codes, df_multi):
+    """一次分组替代逐标的全表扫描；保持输入标的顺序与原排序方式。"""
+    if not target_codes:
+        return
+    groups = df_multi.groupby("htsc_code", sort=False).indices
+    for code in target_codes:
+        indices = groups.get(code)
+        frame = df_multi.iloc[indices] if indices is not None else df_multi.iloc[:0]
+        yield code, frame.sort_values("time").reset_index(drop=True)
+
+
+def report_backtest_progress(progress, stage, percent, message, **details):
+    """兼容三参数脚本回调；网页回调可接收结构化日期和计数。"""
+    if progress is not None:
+        callback = getattr(progress, "with_details", progress)
+        if callback is progress:
+            callback(stage, percent, message)
+        else:
+            callback(stage, percent, message, **details)
+
+
+class BacktestDateProgress:
+    """仅观察回测日期，每秒最多上报一次，首日和末日必报。"""
+
+    def __init__(self, progress, stage, dates, percent_start, percent_end):
+        self.progress = progress
+        self.stage = stage
+        self.dates = sorted({str(day)[:10] for day in dates})
+        self.date_index = {day: i + 1 for i, day in enumerate(self.dates)}
+        self.percent_start, self.percent_end = percent_start, percent_end
+        self.last_emit = 0.0
+        self.last_date = ""
+
+    def update(self, day, force=False):
+        day = str(day)[:10]
+        now = time.monotonic()
+        if self.progress is None or (not force and self.last_date and now - self.last_emit < 1.0):
+            return
+        if day == self.last_date and not force:
+            return
+        done = self.date_index.get(day, 0)
+        total = len(self.dates)
+        pct = self.percent_start + int((self.percent_end - self.percent_start) * done / max(total, 1))
+        report_backtest_progress(self.progress, self.stage, pct,
+            f"当前回测日期 {day} · {done}/{total} 个交易日",
+            current_date=day, processed_bars=done, total_bars=total)
+        self.last_date, self.last_emit = day, now
+
+
+class _DateProgressAnalyzer(bt.Analyzer):
+    params = (("reporter", None),)
+
+    def next(self):
+        self.p.reporter.update(self.strategy.datetime.date(0))
+
+    def stop(self):
+        if len(self.strategy):
+            self.p.reporter.update(self.strategy.datetime.date(0), force=True)
+
+
+class _FeedLoadProgress:
+    def __init__(self, progress, stage, total, percent):
+        self.progress, self.stage = progress, stage
+        self.total, self.percent = total, percent
+        self.done, self.last_emit = 0, 0.0
+
+    def loaded(self, code):
+        self.done += 1
+        now = time.monotonic()
+        if self.done not in (1, self.total) and now - self.last_emit < 1.0:
+            return
+        report_backtest_progress(self.progress, self.stage, self.percent,
+            f"已加载 {self.done}/{self.total} 个标的 · {code}",
+            loaded_feeds=self.done, total_feeds=self.total)
+        self.last_emit = now
+
+
+def attach_backtest_progress(cerebro, progress, dates, label, load_percent, start_percent, end_percent):
+    if progress is None:
+        return
+    report_backtest_progress(progress, f"{label}预载数据", load_percent,
+        f"按列缓存加载 {len(cerebro.datas)} 个标的", loaded_feeds=0, total_feeds=len(cerebro.datas))
+    loader = _FeedLoadProgress(progress, f"{label}预载数据", len(cerebro.datas), load_percent)
+    for data in cerebro.datas:
+        data._feed_load_reporter = loader
+    reporter = BacktestDateProgress(progress, f"{label}逐日回测", dates, start_percent, end_percent)
+    cerebro.addanalyzer(_DateProgressAnalyzer, _name="runtime_progress", reporter=reporter)
+
+
+class FactorPandasData(FastPandasData):
     """OHLCV feed with optional merged factor/signal columns."""
 
     lines = ("mac_total", "kdj_signal", "obv_bullish", "buy_signal", "sell_signal")
@@ -93,9 +217,7 @@ def create_cerebro(
     cerebro.broker.setcash(INITIAL_CASH)
     cerebro.broker.setcommission(commission=COMMISSION)
 
-    for code in target_codes:
-        code_df = df_multi[df_multi["htsc_code"] == code].copy()
-        code_df = code_df.sort_values("time").reset_index(drop=True)
+    for code, code_df in iter_code_frames(target_codes, df_multi):
         if code_df.empty:
             print(f"⚠️ 股票 {code} 无数据，跳过添加数据 feed")
             continue
@@ -255,6 +377,7 @@ def run_zxw_backtest(
     write_frontend_curves: bool = True,
     run_name: str = "",
     create_cerebro_fn: Callable[..., bt.Cerebro] | None = None,
+    progress: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
     """
     运行主策略 + 等权买入持有基准，计算指标、写 position_log / summary、upsert 曲线。
@@ -266,6 +389,7 @@ def run_zxw_backtest(
     TOTAL_RECORD_DIR.mkdir(parents=True, exist_ok=True)
 
     _mk_cerebro = create_cerebro_fn or create_cerebro
+    report_backtest_progress(progress, "主策略构建数据", 40, "按标的分组创建行情 feed")
     cerebro = _mk_cerebro(target_codes, df_multi, verbose=verbose)
     if strategy_kwargs:
         cerebro.addstrategy(strategy_cls, **strategy_kwargs)
@@ -276,14 +400,19 @@ def run_zxw_backtest(
 
     print(f"初始资金: {cerebro.broker.getvalue():,.2f}")
 
+    simulation_dates = pd.DatetimeIndex(df_multi["time"].unique()).strftime("%Y-%m-%d")
+    attach_backtest_progress(cerebro, progress, simulation_dates, "主策略", 43, 45, 75)
     results = cerebro.run()
     strat = results[0]
 
+    report_backtest_progress(progress, "基准构建数据", 76, "为买入持有基准创建行情 feed")
     benchmark_cerebro = _mk_cerebro(target_codes, df_multi, verbose=False)
     benchmark_cerebro.addstrategy(benchmark_cls)
+    attach_backtest_progress(benchmark_cerebro, progress, simulation_dates, "基准", 79, 80, 93)
     benchmark_results = benchmark_cerebro.run()
     benchmark_strat = benchmark_results[0]
 
+    report_backtest_progress(progress, "计算绩效与持仓", 94, "计算收益、风险、持仓及交易统计")
     returns_analysis = dict(strat.analyzers.returns.get_analysis())
     dd_analysis = strat.analyzers.dd.get_analysis()
     max_dd = dd_analysis.get("max", {}) if isinstance(dd_analysis, dict) else {}
@@ -471,6 +600,7 @@ def run_zxw_backtest(
         value_col="portfolio_value",
     )
     curve_rows_df = pd.concat([portfolio_curve_df, cash_curve_df, buy_hold_curve_df], ignore_index=True)
+    report_backtest_progress(progress, "写入收益曲线", 95, "按运行记录保存收益与仓位曲线")
     if write_frontend_curves:
         curve_base_path = STOCK_BASE_PATH / f"run_tag={run_tag}"
         curve_partition_paths = upsert_curve_rows_to_stock_daily(curve_rows_df, curve_base_path)
@@ -513,6 +643,7 @@ def run_zxw_backtest(
     }
     summary_df = pd.DataFrame([summary_payload])
 
+    report_backtest_progress(progress, "写入回测结果", 96, "写入持仓、订单及汇总文件")
     position_log_path = SAVE_DIR / f"position_log_{run_tag}.parquet"
     order_log_path = SAVE_DIR / f"order_log_{run_tag}.parquet"
     summary_path = TOTAL_RECORD_DIR / f"summary_{run_tag}.json"

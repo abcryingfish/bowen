@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import threading
 import time
@@ -49,6 +50,19 @@ class BacktestJob:
     created_at: int = field(default_factory=lambda: int(time.time()))
     updated_at: int = field(default_factory=lambda: int(time.time()))
     log_tail: list[str] = field(default_factory=list)
+    started_at: float | None = None
+    finished_at: float | None = None
+    current_date: str = ""
+    date_stage: str = ""
+    processed_bars: int = 0
+    total_bars: int = 0
+    loaded_feeds: int = 0
+    total_feeds: int = 0
+    stage_timings: list[dict[str, Any]] = field(default_factory=list)
+    _created_mono: float = field(default_factory=time.monotonic, repr=False)
+    _started_mono: float | None = field(default=None, repr=False)
+    _finished_mono: float | None = field(default=None, repr=False)
+    _stage_started_mono: float | None = field(default=None, repr=False)
 
     def append_log(self, text: str) -> None:
         for line in str(text or "").splitlines():
@@ -62,6 +76,11 @@ class BacktestJob:
     def snapshot(self) -> dict[str, Any]:
         result = self.result or {}
         saved_paths = result.get("saved_paths", {}) if isinstance(result, dict) else {}
+        now = self._finished_mono if self._finished_mono is not None else time.monotonic()
+        current_seconds = max(0.0, now - self._stage_started_mono) if self._stage_started_mono is not None else 0.0
+        timings = [dict(row) for row in self.stage_timings]
+        if self._stage_started_mono is not None:
+            timings.append({"stage": self.stage, "elapsed_seconds": round(current_seconds, 3), "status": "running"})
         return {
             "job_id": self.job_id,
             "status": self.status,
@@ -79,6 +98,19 @@ class BacktestJob:
             "log_tail": list(self.log_tail[-80:]),
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "elapsed_seconds": round(max(0.0, now - self._started_mono), 3) if self._started_mono is not None else 0.0,
+            "queue_seconds": round(max(0.0, (self._started_mono if self._started_mono is not None else now) - self._created_mono), 3),
+            "total_elapsed_seconds": round(max(0.0, now - self._created_mono), 3),
+            "current_stage_seconds": round(current_seconds, 3),
+            "stage_timings": timings,
+            "current_date": self.current_date,
+            "date_stage": self.date_stage,
+            "processed_bars": self.processed_bars,
+            "total_bars": self.total_bars,
+            "loaded_feeds": self.loaded_feeds,
+            "total_feeds": self.total_feeds,
         }
 
 
@@ -109,23 +141,81 @@ class _JobLogWriter(io.TextIOBase):
 
 def _set_job_state(job: BacktestJob, **updates: Any) -> None:
     with _jobs_lock:
+        now = time.monotonic()
+        status = updates.get("status", job.status)
+        stage = updates.get("stage", job.stage)
+        terminal = status in ("done", "failed", "cancelled")
+        if status == "running" and job._started_mono is None:
+            job._started_mono = now
+            job.started_at = time.time()
+        if (stage != job.stage or terminal) and job._stage_started_mono is not None:
+            job.stage_timings.append({
+                "stage": job.stage, "elapsed_seconds": round(max(0.0, now - job._stage_started_mono), 3),
+                "status": status if terminal and status != "done" else "completed",
+            })
+            job._stage_started_mono = None
+        if status == "running" and job._stage_started_mono is None:
+            job._stage_started_mono = now
+        if terminal and job._finished_mono is None:
+            job._finished_mono = now
+            job.finished_at = time.time()
+        if stage != job.stage:
+            job.loaded_feeds = job.total_feeds = 0
+        if "current_date" in updates:
+            job.date_stage = stage
+        if "progress" in updates and job.run_mode == "normal":
+            updates["progress"] = max(job.progress, updates["progress"])
         for key, value in updates.items():
             setattr(job, key, value)
         job.updated_at = int(time.time())
 
 
-def _run_job(job: BacktestJob, payload: dict[str, Any]) -> None:
-    def progress_callback(stage: str, progress: int, message: str) -> None:
+def _make_progress_callback(job: BacktestJob):
+    def with_details(stage: str, progress: int, message: str, **details: Any) -> None:
+        allowed = {k: v for k, v in details.items() if k in {
+            "current_date", "processed_bars", "total_bars", "loaded_feeds", "total_feeds"}}
         _set_job_state(
             job,
             status="running",
             stage=stage,
             progress=max(0, min(100, int(progress))),
             message=message,
+            **allowed,
         )
         with _jobs_lock:
             job.append_log(f"{stage}: {message}")
 
+    def progress_callback(stage: str, progress: int, message: str) -> None:
+        with_details(stage, progress, message)
+
+    progress_callback.with_details = with_details
+    return progress_callback
+
+
+def _persist_runtime(job: BacktestJob) -> None:
+    """独立诊断文件不覆盖策略指标；失败时仍保留成功的回测结果。"""
+    try:
+        with _jobs_lock:
+            result = job.result or {}
+            saved = result.get("saved_paths", {})
+            if not saved.get("summary"):
+                return
+            snapshot = job.snapshot()
+            keys = ("job_id", "run_tag", "status", "started_at", "finished_at",
+                "elapsed_seconds", "queue_seconds", "total_elapsed_seconds",
+                "current_date", "date_stage", "processed_bars", "total_bars", "stage_timings")
+            diagnostic = {key: snapshot[key] for key in keys}
+            diagnostic["feed_optimization"] = "column_array_cache_and_grouped_stock_frames_v1"
+            path = Path(saved["summary"]).with_name(f"runtime_{job.run_tag}.json")
+            path.write_text(json.dumps(diagnostic, ensure_ascii=False, indent=2), encoding="utf-8")
+            saved["runtime"] = str(path)
+    except Exception as exc:
+        with _jobs_lock:
+            job.append_log(f"运行诊断保存失败（回测结果已保留）: {exc}")
+
+
+def _run_job(job: BacktestJob, payload: dict[str, Any]) -> None:
+    progress_callback = _make_progress_callback(job)
     writer = _JobLogWriter(job)
     _set_job_state(job, status="running", stage="启动中", progress=1, message="后台任务已启动")
     try:
@@ -145,6 +235,7 @@ def _run_job(job: BacktestJob, payload: dict[str, Any]) -> None:
         )
         with _jobs_lock:
             job.append_log(f"完成: run_tag={run_tag}")
+        _persist_runtime(job)
     except Exception as exc:  # noqa: BLE001
         writer.flush()
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()
@@ -164,16 +255,7 @@ def _run_job(job: BacktestJob, payload: dict[str, Any]) -> None:
 def _run_optuna_job(job: BacktestJob, payload: dict[str, Any], cancel_event: threading.Event) -> None:
     adopt = str(payload.get("adopt_model") or "").strip()
 
-    def progress_callback(stage: str, progress: int, message: str) -> None:
-        _set_job_state(
-            job,
-            status="running",
-            stage=stage,
-            progress=max(0, min(100, int(progress))),
-            message=message,
-        )
-        with _jobs_lock:
-            job.append_log(f"{stage}: {message}")
+    progress_callback = _make_progress_callback(job)
 
     def log_append(text: str) -> None:
         with _jobs_lock:
@@ -208,6 +290,7 @@ def _run_optuna_job(job: BacktestJob, payload: dict[str, Any], cancel_event: thr
         )
         with _jobs_lock:
             job.append_log(f"结束: run_tag={run_tag}, cancelled={cancelled}")
+        _persist_runtime(job)
     except Exception as exc:  # noqa: BLE001
         writer.flush()
         detail = "".join(traceback.format_exception_only(type(exc), exc)).strip()

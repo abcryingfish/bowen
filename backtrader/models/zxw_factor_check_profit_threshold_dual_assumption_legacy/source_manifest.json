@@ -1,0 +1,37 @@
+{
+  "historical_source": {
+    "profit_threshold_strategy.py": {
+      "source": "backtrader/models/zxw_factor_check_profit_threshold_dual_assumption/profit_threshold_strategy.py",
+      "commit": "97ccb89b",
+      "source_sha256": "45a0560d5f226a23880bbef9e7924cfe1ae372422fbb9a70b6c03e61db71fb4e",
+      "local_sha256": "dba239b8cb378a801b0bd9d862641f5308f015ff192a5fceeb182d81b7e7695e"
+    },
+    "dual_assumption_strategy.py": {
+      "source": "backtrader/models/zxw_factor_check_dual_assumption/dual_assumption_strategy.py",
+      "commit": "97ccb89b",
+      "source_sha256": "7269a04d40c9f1bd09fb32d4b86f70b69e4162e4ae6f315008aa402e4dcf7c90",
+      "local_sha256": "d01ef0580605541dd32bf1e329a25a154e29a3dd38265038d9c39da3aea0080b"
+    },
+    "factor_check_strategy.py": {
+      "source": "backtrader/models/zxw_factor_check_only/factor_check_strategy.py",
+      "commit": "97ccb89b",
+      "source_sha256": "a30cb24aca424f477f29f4bb80ebd376b08af78926d8c8f1c0aa83b7d393f322",
+      "local_sha256": "98ce135090d84163dd87cfc0f722e034454b6fc6be9114b244e102f3b55070c7"
+    },
+    "strategy_params.py": {
+      "source": "backtrader/models/zxw_factor_check_only/strategy_params.py",
+      "commit": "97ccb89b",
+      "source_sha256": "a8baaa1f57cdc607ca3e104852bc1fc244eead493738ae7cdc2095e40ed02f2d",
+      "local_sha256": "a8baaa1f57cdc607ca3e104852bc1fc244eead493738ae7cdc2095e40ed02f2d"
+    }
+  },
+  "note": "仅调整独立包导入；runner新增历史因子别名与显式初始权重入口，保留旧交易规则",
+  "installed_sha256": {
+    "dual_assumption_strategy.py": "217d23ce9db916cb0e1fe9c44d4fd4df920b4f8b6d63302687214417c8775f0f",
+    "factor_check_strategy.py": "77fffa8ae46e472a19de5d1f467d76bfefa7547ca9db08e4d03cf7b58e1f1757",
+    "profit_threshold_strategy.py": "588ee1d930fa756b6949cfed6aa9f5d783685b5ecab08dc914178311a69c445a",
+    "runner.py": "08a94d8cca2a64aca4c8304d75e470fa9eca2a5e587adf16f4f7c8eadb362f07",
+    "strategy_params.py": "184f3a7dd82274f522538e29b1e1d8dc5acb7ebec96478bae52cd943c57dd636",
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  }
+}

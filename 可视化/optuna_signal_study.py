@@ -91,10 +91,17 @@ def run_optuna_signal_study(
         if log_append:
             log_append(f"trial {trial.number}: buy={len(buy_rules)} sell={len(sell_rules)}")
 
-        def progress(stage: str, value: int, message: str) -> None:
+        def report_details(stage: str, value: int, message: str, **details: Any) -> None:
             if progress_callback:
-                pct = int(100 * (trial.number / max(n_trials, 1)))
-                progress_callback(stage, min(99, pct), f"trial {trial.number + 1}/{n_trials}: {message}")
+                from settings import report_backtest_progress
+                pct = int(100 * ((trial.number + value / 100) / max(n_trials, 1)))
+                report_backtest_progress(progress_callback, f"trial {trial.number + 1} · {stage}",
+                    min(99, pct), f"trial {trial.number + 1}/{n_trials}: {message}", **details)
+
+        def progress(stage: str, value: int, message: str) -> None:
+            report_details(stage, value, message)
+
+        progress.with_details = report_details
 
         result = run_configurable(
             codes=payload.get("codes"),

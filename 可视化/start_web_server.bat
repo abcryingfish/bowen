@@ -16,7 +16,7 @@ for /f "usebackq delims=" %%i in (`powershell -NoProfile -ExecutionPolicy Bypass
 timeout /t 1 /nobreak >nul
 
 echo.
-echo [web] Starting static web server. Keep this window open.
+echo [web] Starting web server and intraday proxy. Keep this window open.
 echo Local page: http://127.0.0.1:%WEB_PORT%/量化因子/index.html
 echo Model validity page: http://127.0.0.1:%WEB_PORT%/模型有效性/index.html
 echo Sector rotation page: http://127.0.0.1:%WEB_PORT%/板块轮动/index.html
@@ -31,6 +31,6 @@ if defined LAN_IP (
 )
 echo.
 
-"%~dp0..\.venv\Scripts\python.exe" -m http.server %WEB_PORT% --bind 0.0.0.0
+"%~dp0..\.venv\Scripts\python.exe" "%~dp0web_server.py" --port %WEB_PORT% --bind 0.0.0.0
 
 if errorlevel 1 pause

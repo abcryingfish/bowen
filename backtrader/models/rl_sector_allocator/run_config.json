@@ -1,0 +1,23 @@
+{
+  "algorithm": "ppo",
+  "execution": "next_open",
+  "seed": null,
+  "bundle": null,
+  "dataset": "D:/database/sector_rl/881_v3_exposure80",
+  "parameters": {
+    "initial_cash": 10000000.0,
+    "initial_exposure": 0.8,
+    "max_exposure": 0.95,
+    "max_weight": 0.1,
+    "max_sector_step": 0.02,
+    "max_exposure_step": 0.05,
+    "turnover_limit": 0.2,
+    "deadband": 0.005,
+    "commission": 0.0003,
+    "slippage": 0.005,
+    "move_limit": 0.098,
+    "exposure_target": 0.8,
+    "drawdown_target": 0.3
+  },
+  "write_frontend": true
+}

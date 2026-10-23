@@ -1,0 +1,205 @@
+{量性}
+阳量:=C>REF(C,1) OR C>O;
+阳形量:=C>O;
+纯阳量:=C>REF(C,1) && C>O;
+
+阴形量:=C<O;
+平阳量:=C>REF(C,1) && C>=O;
+异价阳量:=C<REF(C,1) && C>O;
+异形阳量:=C>REF(C,1) && C<O;
+阴量:=C<REF(C,1);
+纯阴量:=C<REF(C,1)&&C<O;
+ {P类基础数据定义}
+LHL:=IF(REF(H,LOWRANGE(L)+1)=HHV(H,LOWRANGE(L)+2)&&REF(L,LOWRANGE(L)+1)=LLV(L,LOWRANGE(L)+2),LOWRANGE(L)+2,LOWRANGE(L)+1);
+TLL:=IF(REF(L,TOPRANGE(H)+1)=LLV(L,TOPRANGE(H)+2)&&REF(H,TOPRANGE(H)+1)=HHV(H,TOPRANGE(H)+2),TOPRANGE(H)+2,TOPRANGE(H)+1);
+SHL:=IF(L>=REF(REF(MAX(C,O),1),LOWRANGE(L)),LOWRANGE(L)+1,LOWRANGE(L)+2);
+{现在底位-求最大阴量--非末}
+现在时长:=HHVBARS(H, LHL)+1;
+后穿D数:=IF(SHL=1,0,IF(O>=REF(HHV(H,REFX(SHL-1,1)),1),0,REF(HHVBARS(H, REFX(SHL-1,1))+1,1)+1));
+邻顶K间:=REF(H=HHV(H,4),1)&&( ((REF(H-C,1)+O-L)>2*(L-REF(L,1))&&O<REF(H,1) ) OR ( (REF(H,1)-L)>REF(H-L,1)/2&&L<O&&L<REF(MIN(O,C),1) ));
+时长YQ:=IF(现在时长=1,{邻顶K间 OR}(REF(C<O,1)&&L<REF(L,1)) OR 后穿D数>2,IF(现在时长=2, 邻顶K间 OR C<O, 现在时长>2&&L<REF(L,1)));{影线大长，否则要求大于2}
+后穿情形:=后穿D数>2 OR (后穿D数=2&&(邻顶K间 OR REF(C<O OR C<REF(C,1), 1)));
+最高P至今:=HHVBARS(H,LHL)+1;
+最高价到今时长:=HHVBARS(H,LHL)+1;
+FTR:=TOPRANGE(H)+2;
+PHL:=LLVBARS(L,FTR)+1;
+U域:=IF(H<REF(REF(MIN(C,O),1),TOPRANGE(H)),TOPRANGE(H),TOPRANGE(H)+1);{顶底贯阴处理}
+  {最大下线段反向K}
+前D阳顶:=(REF(L,PHL-1)<=LLV(L,PHL-1))&&REF(H,PHL-1)>H&&REF(C>O,PHL-1);{在后阴顶穿时，即使有也被遮盖}
+后穿F数:=IF(REF(C>O,U域)&&(REF(L,U域)<REF(LLV(L, REFX(U域-1,1)),1)),REF(LLVBARS(L, REFX(U域-1,1)),1)+2,REF(LLVBARS(L, REFX(U域,1)),1)+2);
+后阴顶穿:=H>REF(H,1)&&L<=REF(L,后穿F数-1)&&C<O&&O>REF(L,后穿F数-1);
+基础下笔反K时长:=IF(L>=REF(L,1)&&H<=REF(H,1)&&(REF(C>O,1) OR O=REF(L,1) OR H<=REF(C,1) OR (C<O&&C<REF(C,1))), 1, IF(现在时长=2&&REF(最高P至今=0,1),1,IF(前D阳顶&&NOT(后阴顶穿),LLVBARS(L,PHL-1)+1,IF(后阴顶穿, IF(REF(H,后穿F数-1)>H&&REF(C>O&&REF(H,最高P至今-1)<=H,后穿F数-1),后穿F数-1, 后穿F数), LLVBARS(L,FTR)+1))));
+下笔反K:=IF(基础下笔反K时长=2&&(EVERY(C<=REF(C,1),2)&& L<REF(L,1)),1 ,基础下笔反K时长); 
+阴J贯穿:=纯阴量&&SHL>1&&H>=HHV(H,SHL);
+S笔反K:=IF(L>=REF(L,1)&&H<=REF(H,1)&&(REF(C<O,1) OR O=REF(H,1) OR L>=REF(C,1) OR (C>O&&C>REF(C,1))) OR 阴J贯穿, 1, IF(现在时长=1&&后穿D数>2, 后穿D数, IF(现在时长=1&&后穿D数=2&&(L<REF(L,1)&&REF((H-C)>=2*(C-L),1) ),2,IF(SHL=1,1, HHVBARS(H,IF(REF(阴形量,SHL-1)&&REF(L,SHL-1)<=L,SHL-1,SHL))+1))));{上行走势中-反向K的时长}
+MAX上笔反K:=IF(PHL>1, HHV(S笔反K,PHL-1),0);
+
+{D类基础数据}
+DIF:=(EMA(CLOSE,12)-EMA(CLOSE,26))*100;
+DEA:=EMA(DIF,9);
+MAC:=(DIF-DEA)*2;
+D底来:=LLVBARS(DIF,TOPRANGE(DIF)+1)+1,COLORGREEN;
+D顶来:=HHVBARS(DIF,LOWRANGE(DIF)+1)+1,COLORGREEN;
+D均顶来:=HHVBARS(DEA,LOWRANGE(DEA)+1)+1,COLORGREEN;
+D均底来:=LLVBARS(DEA,TOPRANGE(DEA)+1)+1,COLORGREEN;
+{D笔基础}
+DHL:=LOWRANGE(DIF)+1;
+S笔反D:=HHVBARS(DIF,DHL)+1;
+最高D至今:=HHVBARS(DIF,DHL)+1;
+DTR:=TOPRANGE(DIF)+2;
+下笔反D:=LLVBARS(DIF,DTR)+1;
+SD钩:=S笔反D>=2&&REF(下笔反D,S笔反D-1)>=2;
+下D线:=S笔反D>=4&&COUNT(下笔反D>=2,S笔反D-1)>=1,COLORLIMAGENTA;
+上D线:=下笔反D>=4&&COUNT(S笔反D>=2,下笔反D-1)>=1;
+D线:=下D线 OR 上D线;
+红峰来:=IF(MAC<=0,0,IF(LOWRANGE(MAC)=0,0,HHVBARS(MAC,LOWRANGE(MAC)+1))+1);
+蓝峰来:=IF(MAC>=0,0,IF(TOPRANGE(MAC)=0,0,LLVBARS(MAC,TOPRANGE(MAC)+1))+1),COLORYELLOW;
+红峰1ST:=红峰来>=2&&COUNT(红峰来>=2,红峰来)=1;
+蓝峰1ST:=蓝峰来>=2&&COUNT(蓝峰来>=2,蓝峰来)=1;
+面积:=IF(MAC<0,SUM(MAC,BARSLAST(MAC>0)),IF(MAC>0,SUM(MAC,BARSLAST(MAC<0)),0));
+近峰最:=IF(MAC>0,HHV(MAC,5),LLV(MAC,5));
+绿MAC:=IF(MAC>0,0,MAC);
+红MAC:=IF(MAC<0,0,MAC);
+
+{底背离等因子定义}
+红柱:=MAC>0&&MAC>MA(MAC,60);
+金叉:=CROSS(DIF,DEA);
+  {底背离定义}  
+   P标弧底:=LOWRANGE(L)>=35;
+   P弧新低初:=(EVERY(P标弧底,2)&&LOWRANGE(L)>REF(LOWRANGE(L)+10,1)&&REF(LLVBARS(L,REFX(S笔反K-2,1))>=30,1)) OR (P标弧底&&LOWRANGE(L)>REF(LOWRANGE(L)+20,1)&&REF(LLVBARS(L,REFX(S笔反K-2,1))>=30,1));
+   P新低初背离:=P弧新低初&&DIF>LLV(DIF,S笔反K);{以P弧新低初作观轴点}
+   P新低延续背离:=BARSLAST(P新低初背离)<=34&&LLV(DIF,BARSLAST(P新低初背离))>REF(LLV(DIF,S笔反K),BARSLAST(P新低初背离));
+
+底背离:=P新低初背离 OR P新低延续背离;
+A加:=(底背离&&红柱) OR (底背离&&金叉);
+A仅:=红柱&&COUNT(金叉,7)>=1&&NOT(A加);
+MAC总:=IF(A加,1,IF(A仅,2, IF(金叉 OR 红柱,3, IF(底背离,4,0))));
+
+{筹码集中度等因子定义}
+集中度绝对值:=(COST(95)-COST(5))*100/(HHV(H,BARSCOUNT(C))-LLV(L,BARSCOUNT(C)));{50=100/3}
+集中度:=(集中度绝对值-LLV(集中度绝对值,MIN(1200,BARSCOUNT(C))))/(HHV(集中度绝对值,MIN(1200,BARSCOUNT(C)))-LLV(集中度绝对值,MIN(1200,BARSCOUNT(C))))*100;
+集中相对:=IF(集中度=DRAWNULL,0,IF(集中度<=10,1,IF(BETWEEN(集中度,10,20),2,IF(BETWEEN(集中度,20,30),3,0)))),COLORYELLOW;
+集中度绝级:=IF(集中度绝对值=DRAWNULL,0,IF(集中度绝对值<=10,1,IF(BETWEEN(集中度绝对值,10,20),2,IF(BETWEEN(集中度绝对值,20,30),3,0)))),COLORYELLOW;
+集中总:=IF(集中相对>0&&集中度绝级>0,MIN(集中相对,集中度绝级),MAX(集中相对,集中度绝级));
+
+{筹码形态等因子定义};
+筹码单峰密度:=(COST(85)-COST(15))*200/(COST(85)+COST(15))<20;
+筹码单峰1:=筹码单峰密度&&(COST(85)-COST(15))*100/(COST(99)-COST(1))<50&&BETWEEN((COST(85)+COST(15))/2,COST(1),COST(34));
+筹码单峰2:=筹码单峰密度&&(COST(85)-COST(15))*100/(COST(99)-COST(1))<50&&BETWEEN((COST(85)+COST(15))/2,COST(35),COST(67));
+筹码单峰3:=筹码单峰密度&&(COST(85)-COST(15))*100/(COST(99)-COST(1))<50&&BETWEEN((COST(85)+COST(15))/2,COST(66),COST(99));
+筹码单峰态:=筹码单峰密度&&(COST(85)-COST(15))*100/(COST(99)-COST(1))<50;
+筹码单峰优:=筹码单峰态&&C>=COST(33)*0.98;
+
+
+   {多峰态}
+K0:=10/(COST(10)-COST(1));
+K1:=10/(COST(20)-COST(10));
+K2:=10/(COST(30)-COST(20));
+K3:=10/(COST(40)-COST(30));
+K4:=10/(COST(50)-COST(40));
+K5:=10/(COST(60)-COST(50));
+K6:=10/(COST(70)-COST(60));
+K7:=10/(COST(80)-COST(70));
+K8:=10/(COST(90)-COST(80));
+K9:=10/(COST(99)-COST(90));
+K平:=100/(COST(99)-COST(1));
+峰1:=K0/K平>1.5&&K1/K平<0.67;
+峰2:=K1/K平>1.5&&K2/K平<0.67;
+峰3:=K2/K平>1.5&&K3/K平<0.67;
+峰4:=K3/K平>1.5&&K4/K平<0.67;
+峰5:=K4/K平>1.5&&K5/K平<0.67;
+峰6:=K5/K平>1.5&&K6/K平<0.67;
+峰7:=K6/K平>1.5&&K7/K平<0.67;
+峰8:=K7/K平>1.5&&K8/K平<0.67;
+峰9:=K8/K平>1.5&&K9/K平<0.67;
+峰10:=K9/K平>1.5&&K8/K平<0.67;
+峰数总1:=峰1+峰2+峰3+峰4+峰5+峰6+峰7+峰8+峰9+峰10;
+筹码两峰:=NOT(筹码单峰态)&&峰数总1=2;
+筹码多峰:=NOT(筹码单峰态)&&NOT(筹码两峰);
+
+筹码峰:=IF(筹码单峰优,1,IF(筹码两峰&&C>=COST(33)*0.98,2,IF(筹码多峰&&C>=COST(33)*0.98,3,0)));
+{均线等因子}
+均线最小值:=MIN(MIN(MA(C,13),MIN(MA(C,20),MA(C,30))),MIN(MIN(MA(C,60),MA(C,120)),MIN(MA(C,180),MA(C,250))));
+均线最大值:=MAX(MAX(MA(C,13),MAX(MA(C,20),MA(C,30))),MAX(MAX(MA(C,60),MA(C,120)),MAX(MA(C,180),MA(C,250))));
+均线次大值:=MAX(MAX(MA(C,13),MAX(MA(C,20),MA(C,30))),MAX(MA(C,60),MA(C,120)));
+
+初均波动最大值:=MAX(MAX(STD(MA(C,13),20),STD(MA(C,20),20)),MAX(STD(MA(C,30),20),STD(MA(C,60),20)))/MA(C,20);
+
+
+多头A加:=C>MA(C,13)&&MA(C,13)>MA(C,34)&&MA(C,34)>MA(C,60)&&MA(C,60)>MA(C,120)&&MA(C,120)>MA(C,250);{多头A+}
+多A:=C>=均线最大值;
+{只有250压力A-}只有250压1:=C<MA(C,250)&&C>MA(C,13)&&C>MA(C,34)&&C>MA(C,60)&&C>MA(C,120);
+{250压力120支撑其余多B+}只有250压21:=C<MA(C,250)&&C>MA(C,120)&&MA(C,13)>MA(C,34)&&MA(C,34)>MA(C,60);
+{250压力120支撑其余平B}只250压1支平:=C<MA(C,250)&&C>MA(C,120)&&初均波动最大值<0.06;
+
+{250压力120支撑其余空B-}只有250压22:=C<MA(C,250)&&C>MA(C,120)&&MA(C,13)<MA(C,34)&&MA(C,34)<MA(C,60)&&MA(C,60)<MA(C,120);
+{250压力120支撑其余平B}只有250压23:=C<MA(C,250)&&C>MA(C,120)&&C>MA(C,13)&&C>MA(C,34)&&C>MA(C,60)&&NOT(只有250压21)&&NOT(只有250压22);
+{13-60日线多头向上发散B,2大均线压}小60多:=C<MA(C,250)&&C<MA(C,120)&&C>MA(C,13)&&MA(C,13)>MA(C,34)&&MA(C,34)>MA(C,60);{13-60日线多头向上发散B,2大均线可压}
+小60空:=MA(C,13)<MA(C,34)&&MA(C,34)<MA(C,60)&&MA(C,60)<MA(C,120);
+小30多:=MA(C,13)>MA(C,20)&&MA(C,20)>MA(C,34)&&C>MA(C,34);
+{250压力120压力其余平B-}年半双压31:=(C<MA(C,250) OR C<MA(C,120))&&初均波动最大值<0.06;
+支撑1:=C>MA(C,13);
+支撑2:=C>MA(C,21);
+支撑3:=C>MA(C,34);
+支撑4:=C>MA(C,60);
+支撑5:=C>MA(C,120);
+支撑6:=C>MA(C,250);
+全空头:=MA(C,13)<=MA(C,34)&&MA(C,34)<=MA(C,60)&&MA(C,60)<=MA(C,120)&&MA(C,120)<=MA(C,250);
+支撑数总计:=支撑1+支撑2+支撑3+支撑4+支撑5+支撑6;
+{250支撑120支撑且大多}大2均支撑:=支撑5&&支撑6&&MA(C,120)>=MA(C,250);
+{不完全空头发散-支撑多}中多支:=支撑数总计>=4&&NOT(全空头);
+{不完全空头发散-支撑不多}小支:=支撑数总计<=3&&支撑数总计>=2&&NOT(全空头);
+
+非全破:=NOT(C<均线最小值*0.975);
+均线类:=IF(多头A加&&非全破,1,IF(多A&&非全破,2,IF((只有250压1 OR 中多支)&&非全破,3,IF((只有250压21 OR 大2均支撑)&&非全破,4,IF((只有250压23 OR 小60多 OR 只250压1支平)&&非全破,5, IF((只有250压22 OR 年半双压31 OR 小支 OR 小30多)&&非全破 ,6,0))))));
+
+{K线底因子}
+{K线底因子}
+历史大底:=L=LLV(L,BARSCOUNT(C))&&BARSCOUNT(C)>=750;{历史大底A+;}
+五年底:=L=LLV(L,MIN(1250,BARSCOUNT(C)));{5年底A}
+近历史大底:=LLV(L,15)=LLV(L,BARSCOUNT(C));{近历史大底A}
+两年底:=L=LLV(L,MIN(500,BARSCOUNT(C)));{2年底A-}
+大底抬升:=五年底&&REF(REF(BARSLAST(历史大底)<1000,S笔反K-1),LLVBARS(L,5));{大底抬升A-}
+两五大底抬升:=两年底&&REF(REF(BARSLAST(五年底)<1000,S笔反K-1),LLVBARS(L,5));{2-5年大底抬升B};
+价同比数:=BETWEEN((REF(REF(H,S笔反K-1),LLVBARS(L,250))-LLV(L,250))/(REF(REF(H,S笔反K-1),LLVBARS(L,5))-LLV(L,5)),0.5,2);
+K同比数:=BETWEEN(REF(S笔反K-1,LLVBARS(L,250))/REF(S笔反K-1,LLVBARS(L,5)),0.5,2);
+年内双底:=S笔反K>=85&&S笔反K<250&&BETWEEN(LLVBARS(L,250),86,250)&&L<REF(REF(H,S笔反K-1),LLVBARS(L,250))&&(价同比数 OR K同比数); {年内双底B+};
+近年内双底:=BARSLAST(年内双底)<=15;{近年内双底B};
+年内底:=L=LLV(L,250);{年内底B};
+近年内底:=BARSLAST(年内底)<=35;{近年内底B-};
+年内双底抬升:=LLV(L,5)=LLV(L,100)&&LLV(L,5)/LLV(L,250)<1.2&&LLVBARS(L,250)>=80&&LLV(L,5)<REF(REF(H,S笔反K-1),LLVBARS(L,250))&&(价同比数 OR K同比数); {年内双底B+};
+{年内双底抬升B-};
+{相对K线底}
+K线底数:=IF(历史大底,1,IF(五年底 OR 近历史大底,2,IF(两年底 OR 大底抬升,3,IF(年内双底,4, IF(两五大底抬升 OR 近年内双底 OR 年内底,5, IF( 近年内底,6,DRAWNULL))))));
+K线底基:=IF(K线底数=DRAWNULL,0,K线底数);
+K底:=历史大底 OR 五年底 OR 两年底 OR 年内底 OR 年内双底;
+相对低顶:=IF(历史大底,L+(HHV(H,BARSCOUNT(C))-L)*0.1,IF(五年底,REF(L+(HHV(H,S笔反K)-L)*0.1,BARSLAST(K底)),IF(两年底,REF(L+(HHV(H,S笔反K)-L)*0.1,BARSLAST(K底)),IF(年内底 OR 年内双底,REF(LLV(L,250)+(HHV(H,MAX(S笔反K,250))-LLV(L,250))*0.1,BARSLAST(K底)), L*1.1))));
+K底要求:=L<=REF(相对低顶,BARSLAST(K底));
+K线底1:=IF(K底要求&&REF(历史大底,BARSLAST(K底)),1,IF(K底要求&&REF(五年底,BARSLAST(K底)),2,IF(K底要求&&REF(两年底,BARSLAST(K底)),3,IF(K底要求&&REF(年内底 OR 年内双底,BARSLAST(K底)),4,0))));
+
+{绝对K线底}
+K底来要求:=IF(年内双底,L<=LLV(C,250)*1.1,L<=REF(C,BARSLAST(K底))*1.1);
+K底来幅:=IF(K底来要求=DRAWNULL,0,K底来要求);{这个写入到K线底2内去了}
+K线底2:=IF(K底来幅&&REF(历史大底,BARSLAST(K底)),1,IF(K底来幅&&REF(五年底,BARSLAST(K底)),2,IF(K底来幅&&REF(两年底,BARSLAST(K底)),3,IF(K底来幅&&REF(年内底 OR 年内双底 ,BARSLAST(K底)),4,0))));
+
+K线底:=IF(K线底1*K线底2=0,MAX(K线底1,K线底2),MIN(K线底1,K线底2));
+{NULL的排除}
+
+{KDJ--}
+RSV:=(CLOSE-LLV(LOW,9))/(HHV(HIGH,9)-LLV(LOW,9))*100;
+KI:=SMA(RSV,3,1);
+D:=SMA(KI,3,1);
+R:=(3*KI-2*D)<30;
+J:=R<=0 OR (L=LLV(L,BARSLAST(R<=0)));
+百日地量:=LLV(V,10)<=LLV(V,100)*1.1;
+
+E:=IF(MAC总=DRAWNULL,0,MAC总>0);{盘中可出预警-已测0511}
+K:=IF(K线底=DRAWNULL,0,K线底>0>0);{盘中可出预警-已测0511}
+A:=IF(集中总=DRAWNULL,0,集中总>0);{盘中可出预警-已测0511}
+B:=IF(筹码峰=DRAWNULL,0,筹码峰>0);{盘中可出预警-已测0511}
+I:=IF(均线类=DRAWNULL,0,均线类>0);{测试-盘中不动，所以不行}
+
+强底:BARSCOUNT(C)>=250&&(E+A+B+I)>=3&&K&&R,COLORBLUE;
+超强底:=BARSCOUNT(C)>=250&&E&&K&&A&&B&&I&&R,COLORRED;
+
+五日内六级:FINDHIGH(超强底,0, 5,1)>=1;

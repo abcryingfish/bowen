@@ -1,0 +1,2 @@
+# CMD launchers must retain Windows line endings after checkout.
+可视化/*.bat text eol=crlf

@@ -4,7 +4,13 @@
 
 ## 一、启动 MLflow
 
-在项目根目录执行：
+推荐使用项目启动入口（固定项目工作目录、虚拟环境、UTF-8 和单 worker）：
+
+```powershell
+& 'C:\Users\Administrator\Desktop\python_venv\.venv\Scripts\python.exe' 'C:\Users\Administrator\Desktop\python_venv\工具\start_mlflow.py'
+```
+
+也可以在项目根目录执行下面的基础命令；Assistant 需要同时保证 PATH 优先包含项目 `.venv\Scripts`：
 
 ```powershell
 .venv\Scripts\python.exe -m mlflow ui `
@@ -146,6 +152,24 @@ outputs\sector_peak_valley_ml\stage_c_lgbm_demo
 
 ## 六、常见问题
 
+### Assistant 无法执行命令或识别项目目录
+
+Windows 下必须使用 `--workers 1`。多 worker 模式使用的事件循环不支持
+Assistant 的 `asyncio.create_subprocess_shell`，会出现没有具体正文的
+`Tool execution failed:`。使用上方启动脚本可固定正确启动方式，不需要修改安装包。
+
+Assistant 的实验与目录映射保存在
+`C:\Users\Administrator\.mlflow\assistant\config.json` 的 `projects` 中，
+按实验 ID 绑定到 `C:\Users\Administrator\Desktop\python_venv`。
+配置通过本机 `/ajax-api/3.0/mlflow/assistant/config` 接口更新；保留既有模型选择和权限。
+新建实验后需要补充对应映射。旧会话会保存创建时的工作目录，绑定后应新建会话。
+
+当前命令工具虽然名为 Bash，但 Windows 默认执行 shell 为 cmd；不要依赖 `pwd`。
+可使用 `python -c "import os; print(os.getcwd())"` 查询目录，
+读取中文文件时显式指定 `encoding='utf-8'`。项目启动脚本已将 `python` 指向 `.venv`。
+本机 `.pth` 文件含系统编码内容，因此启动脚本保留 `PYTHONUTF8=0`，
+仅设置 `PYTHONIOENCODING=utf-8`；不要改成全局强制 UTF-8，否则可能在 Python 启动时解码失败。
+
 ### 页面打不开
 
 确认端口是否被占用：
@@ -169,4 +193,3 @@ sqlite:///D:/database/sector_peak_valley_ml/models/mlflow.db
 ### 页面是英文
 
 MLflow 官方页面目前没有完整的中文界面。可以使用浏览器的“翻译成中文”功能；指标名和 Artifact 文件名建议保留英文，避免程序读取时出现乱码或名称不一致。
-

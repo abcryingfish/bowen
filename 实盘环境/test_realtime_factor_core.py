@@ -6,8 +6,10 @@ import tempfile
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
+import pandas as pd
 
 
 REALTIME_DIR = Path(__file__).resolve().parent / "实时因子"
@@ -16,6 +18,10 @@ sys.path.insert(0, str(REALTIME_DIR))
 from realtime_factor_core import (  # noqa: E402
     CodeRuntimeState,
     RealtimeFactorEngine,
+    SIGNAL_NAMES,
+    _FastSignalComponentCache,
+    _HistoricalFrameCache,
+    default_fast_signal_provider_factory,
     _frame_for_codes,
     append_signal_events,
     elapsed_trading_ratio,
@@ -24,6 +30,122 @@ from realtime_factor_core import (  # noqa: E402
 
 
 class RealtimeFactorCoreTest(unittest.TestCase):
+    @staticmethod
+    def _cache_states() -> dict[str, CodeRuntimeState]:
+        return {
+            "000001.SZ": CodeRuntimeState(
+                htsc_code="000001.SZ", state_date="2026-07-16",
+                history_dates=["2026-07-15", "2026-07-16"],
+                open_history=np.array([10.0, 11.0]), high_history=np.array([10.5, 11.5]),
+                low_history=np.array([9.5, 10.5]), close_history=np.array([10.0, 11.0]),
+                volume_history=np.array([100.0, 110.0]), float_shares=1_000_000.0,
+                last_adj_factor=2.0,
+            ),
+            "000002.SZ": CodeRuntimeState(
+                htsc_code="000002.SZ", state_date="2026-07-16",
+                history_dates=["2026-07-16"],
+                open_history=np.array([20.0]), high_history=np.array([20.5]),
+                low_history=np.array([19.5]), close_history=np.array([20.0]),
+                volume_history=np.array([200.0]), float_shares=1_000_000.0,
+            ),
+        }
+
+    def test_historical_frame_cache_updates_today_without_rebuilding_history(self) -> None:
+        states = self._cache_states()
+        cache = _HistoricalFrameCache()
+        quotes1 = {
+            "000001.SZ": {"last_price": 12.0, "open": 11.5, "high": 12.5, "low": 11.0},
+            "000002.SZ": {"last_price": 21.0, "open": 20.5, "high": 21.5, "low": 20.0},
+        }
+        first = cache.get_frames(states, quotes1, ["000002.SZ", "000001.SZ"])
+        old_history = first["close"].drop(index="TODAY").copy()
+        today1 = first["close"].loc["TODAY"].copy()
+        quotes2 = {
+            "000001.SZ": {"last_price": 13.0, "open": 12.5, "high": 13.5, "low": 12.0},
+            "000002.SZ": {"last_price": 22.0, "open": 21.5, "high": 22.5, "low": 21.0},
+        }
+        second = cache.get_frames(states, quotes2, ["000001.SZ", "000002.SZ"])
+        self.assertIs(first["close"], second["close"])
+        np.testing.assert_array_equal(second["close"].drop(index="TODAY"), old_history)
+        self.assertNotEqual(today1.to_dict(), second["close"].loc["TODAY"].to_dict())
+        self.assertEqual(second["close"].loc["TODAY", "000001.SZ"], 26.0)
+        cache.clear()
+        self.assertEqual(cache._frames, {})
+
+    def test_engine_release_memory_clears_session_states_and_caches(self) -> None:
+        states = self._cache_states()
+        engine = RealtimeFactorEngine(
+            code_order=list(states),
+            fast_signal_provider=lambda quotes: {},
+            chip_provider=lambda codes, quotes, now: {},
+            sell_volume_provider=lambda codes, quotes: {},
+            states=states,
+        )
+        engine._frame_cache.get_frames(states, {
+            code: {"last_price": 1.0, "open": 1.0, "high": 1.0, "low": 1.0}
+            for code in states
+        }, list(states))
+        engine._fast_components._entries["000001.SZ"] = {"mac_total": 1.0}
+        engine._fast_components._bar_counts["000001.SZ"] = (("2026-07-16", 2), 3)
+        engine.release_memory()
+        self.assertEqual(states, {})
+        self.assertEqual(engine.code_order, [])
+        self.assertEqual(engine._frame_cache._frames, {})
+        self.assertEqual(engine._fast_components._entries, {})
+        self.assertEqual(engine._fast_components._bar_counts, {})
+
+    def test_fast_component_cache_recomputes_only_changed_stock(self) -> None:
+        states = self._cache_states()
+        frame_cache = _HistoricalFrameCache()
+        component_cache = _FastSignalComponentCache()
+        calls = []
+
+        def fake_macd(**kwargs):
+            calls.append(("macd", tuple(kwargs["C"].columns)))
+            return {"factor_dfs": {"mac_total": pd.DataFrame(1.0, index=kwargs["C"].index, columns=kwargs["C"].columns)}}
+
+        def fake_kdj(**kwargs):
+            calls.append(("kdj", tuple(kwargs["C"].columns)))
+            frame = kwargs["C"]
+            return {"factor_dfs": {
+                "r_condition": pd.DataFrame(True, index=frame.index, columns=frame.columns),
+                "j_overbought_factor": pd.DataFrame(True, index=frame.index, columns=frame.columns),
+            }}
+
+        def fake_bottom(**kwargs):
+            calls.append(("bottom", tuple(kwargs["C"].columns)))
+            frame = kwargs["C"]
+            return {"factor_dfs": {
+                "bottom_fishing_score": pd.DataFrame(1.0, index=frame.index, columns=frame.columns),
+                "kline_bottom": pd.DataFrame(1.0, index=frame.index, columns=frame.columns),
+                "top_escape_score": pd.DataFrame(1.0, index=frame.index, columns=frame.columns),
+            }}
+
+        def fake_ma(**kwargs):
+            calls.append(("ma", tuple(kwargs["C"].columns)))
+            frame = kwargs["C"]
+            return {"factor_dfs": {"ma_class_zxw": pd.DataFrame(1.0, index=frame.index, columns=frame.columns)}}
+
+        quotes = {
+            code: {"htsc_code": code, "last_price": price, "open": price,
+                   "high": price, "low": price}
+            for code, price in (("000001.SZ", 12.0), ("000002.SZ", 21.0))
+        }
+        quotes_changed = {**quotes, "000001.SZ": {**quotes["000001.SZ"], "last_price": 13.0}}
+        provider = default_fast_signal_provider_factory(
+            states, SIGNAL_NAMES, frame_cache=frame_cache, component_cache=component_cache
+        )
+        with patch("realtime_factor_core.build_d_class_factor_bundle", fake_macd), \
+             patch("realtime_factor_core.build_kdj_factor_bundle", fake_kdj), \
+             patch("realtime_factor_core.build_bottom_fishing_factor_bundle", fake_bottom), \
+             patch("realtime_factor_core.build_ma_class_zxw_bundle", fake_ma):
+            first = provider(list(quotes.values()))
+            calls.clear()
+            second = provider(list(quotes_changed.values()))
+
+        self.assertEqual(first, second)
+        self.assertEqual(calls, [("macd", ("000001.SZ",)), ("kdj", ("000001.SZ",)),
+                                 ("bottom", ("000001.SZ",)), ("ma", ("000001.SZ",))])
     def test_frame_aligns_codes_with_different_history_lengths_by_date(self) -> None:
         long_state = CodeRuntimeState(
             htsc_code="000001.SZ", state_date="2026-07-16",

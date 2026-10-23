@@ -63,6 +63,7 @@ flowchart LR
 | 目录 | 作用 | 典型入口 / 备注 |
 |------|------|-----------------|
 | **`工具/`** | **数据下载、分区合并、DuckDB 检查** | 各 `获得*.py`、`增量信号保存.py`、`各类数据检查.ipynb`；详见 [`工具/AGENTS.md`](工具/AGENTS.md) |
+| **`实盘环境/`** | **九项可选信号盘前状态与盘中网页开关** | 新股入库、备份和主站盘中信号页面见 [`实盘环境/README.md`](实盘环境/README.md) |
 | **`ZXW因子/`** | **技术因子与组合信号计算** | 主入口：`ZXW策略技术因子生成.py`；新增因子先读 [`ZXW因子/AGENTS.md`](ZXW因子/AGENTS.md)，独立实现和验证后再接入主链路 |
 | **`可视化/`** | **前端 K 线、市场/板块研究、因子副图、HTTP API、模型有效性与回测任务** | 正式页面位于各自目录的 `index.html`；根部同名 `.html` 多为兼容跳转；详见 [`可视化/README.md`](可视化/README.md) |
 | **`backtrader/`** | **日线回测引擎与多模型注册** | `settings.py`、`model_registry.py`、`configurable_backtest.py`；模型在 `models/*/` |
@@ -115,7 +116,7 @@ flowchart LR
 | 更新流动性/换手 | `工具\获得股票日频换手率.py` |
 | 更新估值 | `.venv\Scripts\python.exe 工具\qmt公司数据获取.py` |
 | 更新复权因子 | `.venv\Scripts\python.exe 工具\qmt获得股票日频复权因子.py` |
-| 更新分钟线 | `工具\获得股票分钟级数据.py`（默认 `--max-year 2025`） |
+| 更新分钟线 | `工具\获得股票分钟级数据.py`（默认 `--max-year` 为运行当年） |
 | 生成/更新因子 | 运行 `.venv\Scripts\python.exe ZXW因子\ZXW策略技术因子生成.py`，再按需运行 `工具\增量信号保存.py` |
 | 检查 parquet | `工具\各类数据检查.ipynb` |
 | 更新同花顺板块/成分 | `.venv\Scripts\python.exe 工具\获得同花顺板块和成分股.py` |
@@ -130,6 +131,7 @@ flowchart LR
 | 下载/增量/merged 分区/路径改名 | `工具/` → 读 [`工具/AGENTS.md`](工具/AGENTS.md) |
 | 单个因子算法、筹码、买卖信号组合 | `ZXW因子/` → 先读 [`ZXW因子/AGENTS.md`](ZXW因子/AGENTS.md) 与主生成器的 bundle 注册方式 |
 | 前端展示、K 线交互、API、回测按钮 | `可视化/`（页面目录 + `shared/` + `api_server.py` + 对应 service） |
+| 盘中实时信号开关、去重观察页 | `实盘环境/README.md` → `实盘环境/实时因子/盘中信号网页服务.py` + `可视化/盘中信号/index.html` + `可视化/web_server.py`；主站 `/盘中信号/index.html` 同源转发至本机 8091，外部只读 |
 | 知识图谱板块/个股建模、新闻事件推断、Neo4j 与 Parquet 存储扩展 | **必须先读** [`NEO4J_AGENT_WORKFLOW.md`](NEO4J_AGENT_WORKFLOW.md)、[`docs/知识图谱板块与个股扩展规范.md`](docs/知识图谱板块与个股扩展规范.md) 和 [`docs/Neo4j知识图谱Agent维护工作流.md`](docs/Neo4j知识图谱Agent维护工作流.md)；可调用 `neo4j-knowledge-graph-maintenance` Skill，再检查 `可视化/知识图谱/`、`可视化/neo4j_graph_service.py`、`可视化/market_data_service.py` 和 `neo4j_local/` |
 | 市场研究集中度 | `可视化/市场研究/` + `market_research_service.py` + `/api/market/research/concentration` |
 | 同花顺板块轮动 | `可视化/板块轮动/` + `market_data_service.py` 的指数/成分接口 |
@@ -191,6 +193,7 @@ flowchart LR
 | 文档 | 内容 |
 |------|------|
 | [`工具/AGENTS.md`](工具/AGENTS.md) | 各下载脚本、CLI、分区约定、中文提示词 |
+| [`实盘环境/README.md`](实盘环境/README.md) | 九项可选信号盘前状态、新股入库、备份验收，以及盘中网页开关、去重存储与测试 |
 | [`ZXW因子/AGENTS.md`](ZXW因子/AGENTS.md) | 新因子设计、复权、边界处理、接入与验证契约 |
 | [`可视化/README.md`](可视化/README.md) | 页面入口、共享前端、服务层与新增页面维护说明 |
 | [`backtrader/readme.txt`](backtrader/readme.txt) | 回测目录结构、模型列表 |

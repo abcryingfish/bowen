@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,10 @@ import duckdb
 import numpy as np
 import pandas as pd
 import polars as pl
+
+if __package__ in (None, ""):
+    sys.path.append(str(Path(__file__).resolve().parents[2]))
+from settings import FastPandasData, iter_code_frames
 
 INITIAL_CASH = 10_000_000.0
 COMMISSION = 0.0003
@@ -40,7 +45,7 @@ BACKTEST_YEARS = [2019, 2020, 2021]
 _INVALID_FACTOR_DIR_CHARS = re.compile(r'[\\/:*?"<>|]')
 
 
-class FactorPandasData(bt.feeds.PandasData):
+class FactorPandasData(FastPandasData):
     """OHLCV feed with merged factor/signal columns."""
 
     lines = ("mac_total", "kdj_signal", "obv_bullish", "bottom_score", "rsi6", "rsi24")
@@ -72,9 +77,7 @@ def create_cerebro(target_codes: list[str], df_multi: pd.DataFrame, verbose: boo
     cerebro.broker.setcash(INITIAL_CASH)
     cerebro.broker.setcommission(commission=COMMISSION)
 
-    for code in target_codes:
-        code_df = df_multi[df_multi["htsc_code"] == code].copy()
-        code_df = code_df.sort_values("time").reset_index(drop=True)
+    for code, code_df in iter_code_frames(target_codes, df_multi):
         if code_df.empty:
             if verbose:
                 print(f"⚠️ 股票 {code} 无数据，跳过")

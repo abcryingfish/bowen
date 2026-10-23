@@ -1,5 +1,27 @@
 /* 回测面板与模型 — 在 chart_board_core.js 之后加载（舆情/基本面页可省略） */
 
+        // 仅补充这三个模型的名称和说明，不限制后端目录中的其他模型。
+        const BACKTEST_MODEL_DISPLAY_OVERRIDES = [
+            {
+                id: "zxw_factor_check_profit_threshold_dual_assumption_legacy",
+                title: "ZXW组合规则（旧版20260617·卖出信号清仓）",
+            },
+            {
+                id: "zxw_factor_check_profit_threshold_dual_assumption",
+                title: "ZXW组合规则（新版·仅盈利阈值卖出）",
+                description_html: "<p><strong>现有新版：仅按盈利阈值卖出，不融资。</strong></p>" +
+                    "<p>收盘价高于持仓均价2倍时清仓；高于1.5倍且低于2倍时半仓止盈一次。部分止盈后，未清仓前禁止加仓。</p>" +
+                    "<p><strong>前端卖出因子仅记录，不参与交易、初始回溯过滤或现金补仓筛选。</strong>" +
+                    "买入因子触发时尽量买到净资产2%；现金超过10%时给未锁买持仓等额补仓，可突破2%。</p>" +
+                    "<p>首日按当前数据回溯1100自然日，最多50只；日涨跌幅绝对值超过9.8%禁交易。" +
+                    "同收盘CoC为理想化成交，佣金万三，结束日期不包含。入口仍要求配置买卖因子，卖出因子不生效。</p>",
+            },
+            {
+                id: "zxw_factor_check_sell_signal_profit20_step_position_financing",
+                title: "ZXW组合规则（20%盈利门槛·阶梯减仓＋E/P动态融资）",
+            },
+        ];
+
         function showBacktestValidationError(message) {
             const text = String(message || "").trim() || "回测参数无效";
             logUiHint(text);
@@ -13,11 +35,16 @@
         }
 
         function applyBacktestModelsFromList(models) {
-            const list = Array.isArray(models) && models.length ? models : BACKTEST_MODEL_FALLBACK;
+            const source = Array.isArray(models) && models.length ? models : BACKTEST_MODEL_FALLBACK;
             if (!Array.isArray(models) || !models.length) {
-                logUiHint("回测模型目录为空或不可用，已使用内置列表（与 model_registry 对齐）。");
+                logUiHint("回测模型目录为空或不可用，请确认API服务后刷新页面。");
             }
+            const displayOverrides = new Map(BACKTEST_MODEL_DISPLAY_OVERRIDES.map((m) => [m.id, m]));
+            const list = source.map((m) => ({ ...m, ...(displayOverrides.get(String(m.id || "")) || {}) }));
             BACKTEST_MODEL_CATALOG = list;
+            if (!list.some((m) => m.id === String(backtestRules.adoptModel || ""))) {
+                backtestRules.adoptModel = "";
+            }
             const nextDoc = {};
             for (const m of list) {
                 const id = String(m.id || "");
@@ -54,6 +81,7 @@
                 models = [];
             }
             applyBacktestModelsFromList(models);
+            renderBacktestRulePanels();
         }
 
         function buildBacktestModelListHtml() {
@@ -627,6 +655,10 @@
                 throw new Error("请先输入至少一个回测标的");
             }
             const adopt_model = backtestRules.adoptModel ? String(backtestRules.adoptModel).trim() : "";
+            const selectedModel = BACKTEST_MODEL_CATALOG.find((m) => m.id === adopt_model && m.web_runnable !== false);
+            if (!selectedModel) {
+                throw new Error("请先从列表选择支持网页回测的模型；目录未加载时请刷新页面");
+            }
             const isThsModel = adopt_model === "ths_monthly_threshold";
             if (isThsModel) {
                 const invalidCodes = codes.filter((code) => !code.endsWith(".THS"));
@@ -637,8 +669,10 @@
             const isFactorCheck =
                 adopt_model === "zxw_factor_check_only"
                 || adopt_model === "zxw_factor_check_profit_threshold_dual_assumption"
+                || adopt_model === "zxw_factor_check_profit_threshold_dual_assumption_legacy"
                 || adopt_model === "zxw_factor_check_sell_signal_step_position"
                 || adopt_model === "zxw_factor_check_sell_signal_profit20_step_position"
+                || adopt_model === "zxw_factor_check_sell_signal_profit20_step_position_financing"
                 || adopt_model === "zxw_factor_check_base_threshold";
             if (isFactorCheck) {
                 if (paramTraverseSwitchOn) {
@@ -654,7 +688,7 @@
                 if (!backtestRules.buy.length) {
                     throw new Error("THS板块月度模型请至少拖入一个筛选因子");
                 }
-            } else {
+            } else if (selectedModel.uses_frontend_buy_sell_rules !== false) {
                 if (!backtestRules.buy.length) {
                     throw new Error("请至少拖入一个买入因子");
                 }
@@ -1665,7 +1699,13 @@
                         <button id="backtest-modal-close" class="field btn" type="button">关闭</button>
                     </div>
                     <div id="backtest-modal-status" class="summary-panel-note" style="margin-top: 0;">准备启动</div>
+                    <div id="backtest-runtime" class="summary-panel-note">执行耗时 -- · 本阶段 --</div>
+                    <div id="backtest-current-date" class="summary-panel-note">等待进入逐日回测</div>
                     <div class="backtest-progress-bar"><div id="backtest-progress-fill" class="backtest-progress-fill"></div></div>
+                    <details open style="margin: 8px 0;">
+                        <summary>分阶段耗时</summary>
+                        <pre id="backtest-stage-timings" style="white-space: pre-wrap; max-height: 150px; overflow: auto; margin: 6px 0; font: inherit;">等待阶段信息...</pre>
+                    </details>
                     <div id="backtest-log-tail" class="backtest-log-tail"></div>
                     <div class="backtest-modal-actions">
                         <button id="backtest-modal-refresh" class="field btn" type="button">刷新 YKRS</button>
@@ -1726,6 +1766,15 @@
             return mask;
         }
 
+        function formatBacktestDuration(value) {
+            if (value == null || !Number.isFinite(Number(value))) return "--";
+            const seconds = Math.max(0, Math.floor(Number(value)));
+            if (seconds < 60) return `${Math.max(0, Number(value)).toFixed(1)}秒`;
+            const minutes = Math.floor(seconds / 60);
+            if (minutes < 60) return `${minutes}分${seconds % 60}秒`;
+            return `${Math.floor(minutes / 60)}小时${minutes % 60}分${seconds % 60}秒`;
+        }
+
         function showBacktestModal(job) {
             const payload = job && typeof job === "object" ? job : {};
             const mask = ensureBacktestModal();
@@ -1758,6 +1807,24 @@
             }
             if (fillEl) {
                 fillEl.style.width = `${progress}%`;
+            }
+            const runtimeEl = document.getElementById("backtest-runtime");
+            if (runtimeEl) {
+                runtimeEl.textContent = `执行耗时 ${formatBacktestDuration(payload.elapsed_seconds)} · 本阶段 ${formatBacktestDuration(payload.current_stage_seconds)} · 排队 ${formatBacktestDuration(payload.queue_seconds)}`;
+            }
+            const dateEl = document.getElementById("backtest-current-date");
+            if (dateEl) {
+                const dateLabel = status === "running" ? "当前回测日期" : "最后回测日期";
+                dateEl.textContent = payload.current_date
+                    ? `${payload.date_stage || "逐日回测"} · ${dateLabel} ${payload.current_date} · ${Number(payload.processed_bars || 0)}/${Number(payload.total_bars || 0)} 个交易日`
+                    : "等待进入逐日回测";
+            }
+            const timingsEl = document.getElementById("backtest-stage-timings");
+            if (timingsEl) {
+                const timings = Array.isArray(payload.stage_timings) ? payload.stage_timings : [];
+                timingsEl.textContent = timings.length ? timings.map(row =>
+                    `${row.stage || "--"}：${formatBacktestDuration(row.elapsed_seconds)}${row.status === "running" ? "（进行中）" : row.status === "failed" ? "（失败）" : row.status === "cancelled" ? "（已终止）" : ""}`
+                ).join("\n") : "等待阶段信息...";
             }
             if (logEl) {
                 const lines = Array.isArray(payload.log_tail) ? payload.log_tail : [];

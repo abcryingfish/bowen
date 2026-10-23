@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pyarrow.parquet as pq
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,7 @@ PROBABILITY_PARTITION_ROOT = SIGNAL_ROOT / "sector_probability_history_15"
 DIAGNOSTICS_PARTITION_ROOT = SIGNAL_ROOT / "sector_signal_diagnostics_history"
 
 KEYS = ["htsc_code", "time", "sector_family"]
+HISTORY_USAGE_COLUMNS = ["prediction_origin", "evaluation_eligible", "evaluation_note"]
 HORIZONS = ("ultra_short", "5d", "20d")
 STATES = (
     "valley_bullish",
@@ -82,6 +84,13 @@ def _json_value(value: Any) -> Any:
 
 
 def _records(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    frame = frame.copy()
+    if "prediction_origin" not in frame:
+        frame["prediction_origin"] = "legacy_unverified"
+    # 此接口提供展示库，不能将遗留无来源历史默认认作样本外回测数据。
+    frame["evaluation_eligible"] = False
+    if "evaluation_note" not in frame:
+        frame["evaluation_note"] = "展示历史未验证逐层样本外与历史成分资格，不用于无偏回测"
     return [
         {str(key): _json_value(value) for key, value in row.items()}
         for row in frame.to_dict(orient="records")
@@ -126,7 +135,9 @@ def _read_frames(files: list[Path], columns: list[str]) -> pd.DataFrame:
     for path in files:
         if not path.exists():
             continue
-        frames.append(pd.read_parquet(path, columns=columns))
+        available = set(pq.read_schema(path).names)
+        usage = [c for c in HISTORY_USAGE_COLUMNS if c in available and c not in columns]
+        frames.append(pd.read_parquet(path, columns=[*columns, *usage]))
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=columns)
 
 
@@ -245,6 +256,8 @@ def query_sector_model_signals(
             "event_count": 15,
             "periods": {"ultra_short": "超短1-3交易日", "5d": "短期5交易日", "20d": "中期20交易日"},
             "diagnostics_available": bool(_history_files("diagnostics")),
+            "evaluation_eligible": False,
+            "evaluation_policy": "展示库；历史重构非逐层OOF，不用于无偏回测",
         },
     }
     if code:

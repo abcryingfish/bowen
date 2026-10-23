@@ -3847,6 +3847,9 @@ def query_market_bars(
             parsed_run_tag,
         )
         if temp_bars:
+            if params.interval == "1day":
+                for bar in temp_bars:
+                    bar["raw_close"] = bar["close"]
             should_adjust_daily_stock = (
                 params.interval == "1day"
                 and base_path is None
@@ -3921,6 +3924,9 @@ def query_market_bars(
             parsed_run_tag,
         )
         if temp_bars:
+            if params.interval == "1day":
+                for bar in temp_bars:
+                    bar["raw_close"] = bar["close"]
             if should_adjust_daily_stock:
                 temp_bars, adjust_mode = adjust_daily_bars(params.code, temp_bars, adjust_mode)
             return {
@@ -3959,6 +3965,10 @@ def query_market_bars(
         parsed_run_tag,
     )
 
+    # 分钟弹窗使用原始昨收；复权只改变展示用 OHLC，不改变 raw_close。
+    if params.interval == "1day":
+        for bar in bars:
+            bar["raw_close"] = bar["close"]
     if should_adjust_daily_stock:
         bars, adjust_mode = adjust_daily_bars(params.code, bars, adjust_mode)
     else:

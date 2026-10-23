@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -26,8 +27,8 @@ KLINE_FREQUENCY = ["1min"]
 DURATION_SEC = 300
 FLUSH_INTERVAL_SEC = 60
 
-USER = "MDIL1_01042"
-PASSWORD = "weS._+7atE4Vdr"
+USER = os.getenv("INSIGHT_USER", "")
+PASSWORD = os.getenv("INSIGHT_PASSWORD", "")
 
 
 class KlineCollector:

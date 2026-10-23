@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import lightgbm as lgb
@@ -135,6 +136,8 @@ def run_demo(
 ) -> dict[str, object]:
     frame = pd.read_parquet(panel_path)
     frame["time"] = pd.to_datetime(frame["time"]).dt.floor("D")
+    # 部署面板包含尚未完成未来确认的尾部，不能用于监督训练或评价。
+    frame = frame.loc[(frame["bars_to_end"] >= PURGE_BARS) & frame[TARGET].notna()].copy()
     feature_columns = [column for column in frame.columns if column not in ID_COLUMNS]
     if not feature_columns or TARGET not in frame.columns:
         raise ValueError("训练面板缺少目标或特征")
@@ -146,20 +149,13 @@ def run_demo(
         raise RuntimeError(f"预期 3 个时间折，实际 {len(splits)} 个")
     model_root.mkdir(parents=True, exist_ok=True)
     report_root.mkdir(parents=True, exist_ok=True)
-    tracking_root.mkdir(parents=True, exist_ok=True)
-    # MLflow 3 默认拒绝 file-store tracking backend；使用本地 SQLite，artifact 仍放 D 盘。
-    database_path = tracking_root.parent / "mlflow.db"
-    mlflow.set_tracking_uri(f"sqlite:///{database_path.as_posix()}")
-    experiment_name = "sector_peak_valley_lgbm_v1"
-    client = MlflowClient()
-    experiment = client.get_experiment_by_name(experiment_name)
+    # 使用环境中预配置的 HTTP MLflow 服务；可通过 MLFLOW_EXPERIMENT_ID 指定已有实验。
+    if mlflow.get_tracking_uri().rstrip("/") != "http://127.0.0.1:5000":
+        raise RuntimeError("训练必须使用预配置的 HTTP MLflow 服务")
+    experiment_id = os.environ.get("MLFLOW_EXPERIMENT_ID", "17")
+    experiment = MlflowClient().get_experiment(experiment_id)
     if experiment is None:
-        experiment_id = client.create_experiment(
-            experiment_name, artifact_location=tracking_root.as_uri()
-        )
-    else:
-        experiment_id = experiment.experiment_id
-    mlflow.set_experiment(experiment_name)
+        raise RuntimeError(f"MLflow experiment 不存在: {experiment_id}")
     metric_rows: list[dict[str, object]] = []
     family_rows: list[dict[str, object]] = []
     manifest: list[dict[str, object]] = []
@@ -182,6 +178,10 @@ def run_demo(
             run_name=f"peak_{split['fold']}", experiment_id=experiment_id
         ) as run:
             model = build_model(20260818 + fold_index)
+            mlflow.set_tags({"pipeline_stage": "base_model_demo", "target_kind": "absolute_v2_peak_strength", "probability_mapping_trained": "false"})
+            mlflow.log_params({"target": TARGET, "fold": split["fold"], "early_stopping_rounds": 50})
+            mlflow.log_dict({k: v for k, v in split.items() if k not in {"train", "validation", "test"}}, "metadata/split_manifest.json")
+            mlflow.log_dict(model.get_params(), "metadata/lightgbm_params.json")
             model.fit(
                 x_train,
                 y_train,
@@ -216,6 +216,7 @@ def run_demo(
                 prediction_frame.to_parquet(
                     report_root / f"predictions_{split['fold']}_{split_name}.parquet", index=False
                 )
+                mlflow.log_artifact(str(report_root / f"predictions_{split['fold']}_{split_name}.parquet"), artifact_path="predictions")
                 for family, group in prediction_frame.groupby("sector_family"):
                     group_metrics = rank_ic_metrics(group, group["actual"].to_numpy(), group["prediction"].to_numpy())
                     family_rows.append(

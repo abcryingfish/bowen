@@ -59,6 +59,7 @@ def run_configured_backtest(config: dict[str, Any], progress_callback: ProgressC
     run_name = str(config.get("run_name") or "").strip()
     model_id = resolve_model_id(config.get("adopt_model"))
 
+    extra = {"model_parameters": config.get("model_parameters")} if model_id in ("rl_sector_allocator", "rl_sector_allocator_v5") else {}
     return run_registered_model(
         model_id=model_id,
         codes=codes,
@@ -69,5 +70,6 @@ def run_configured_backtest(config: dict[str, Any], progress_callback: ProgressC
         frontend_sell_rules=frontend_sell_rules,
         frontend_buy_operator=frontend_buy_operator,
         frontend_sell_operator=frontend_sell_operator,
-        progress=progress,
+        progress=progress_callback,
+        **extra,
     )

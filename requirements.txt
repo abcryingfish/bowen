@@ -40,6 +40,11 @@ neo4j>=6.2,<7
 # Tests
 pytest>=9,<10
 
+# Sector reinforcement-learning research (existing PyTorch runtime required)
+stable-baselines3>=2.9,<3
+sb3-contrib>=2.9,<3
+gymnasium>=1.3,<2
+
 # Vendor / Windows-only packages used by local scripts:
 # - xtquant / xttrader: install from QMT/XtQuant client environment, not public PyPI.
 # - talib (import name: talib): install TA-Lib wheel matching local Python/Windows.

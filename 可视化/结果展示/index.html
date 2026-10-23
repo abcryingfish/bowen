@@ -901,6 +901,17 @@
                     inset 0 -1px 0 rgba(4, 14, 36, 0.5);
             }
         }
+        .rl-audit-records { min-width: 0; }
+        .rl-audit-records p { line-height: 1.7; color: #b8c5d8; }
+        .rl-audit-records button, .rl-audit-records input, .rl-audit-records select {
+            background: #202c3e; color: #e8effa; border: 1px solid #52627a;
+            padding: 8px 10px; border-radius: 5px; margin: 4px 8px 8px 0;
+        }
+        .rl-audit-records button { cursor: pointer; }
+        .rl-audit-records button:hover { background: #304967; }
+        .rl-audit-records th, .rl-audit-records td { white-space: nowrap; }
+        .rl-audit-records .sector-cycle-controls table { min-width: 1320px; }
+        .rl-audit-records .stock-performance-wrap { margin-bottom: 20px; }
     </style>
 </head>
 
@@ -946,7 +957,7 @@
     <div id="edge-float-menu" class="edge-float-menu" role="menu" aria-hidden="true"></div>
 
     <script src="../shared/backtest_run_context.js"></script>
-    <script src="../shared/edge_float_nav.js?v=20260905-2"></script>
+    <script src="../shared/edge_float_nav.js?v=20260924-main-site"></script>
     <script src="../shared/edge_float_mangekyo_canvas.js"></script>
     <script src="../shared/edge_float_hud.js"></script>
     <script>
@@ -1514,6 +1525,19 @@
         function buildFactorRulesPanelHtml(config, summary) {
             const cfg = config && typeof config === "object" ? config : {};
             const sm = summary && typeof summary === "object" ? summary : {};
+            if (String(cfg.adopt_model || '').startsWith('rl_sector_allocator') && cfg.algorithm) {
+                const execution = cfg.execution && typeof cfg.execution === 'object' ? cfg.execution : {execution: cfg.execution};
+                const pairs = [['算法', cfg.algorithm], ['随机种子', cfg.seed], ['训练检查点', cfg.selected_steps],
+                    ['成交方式', execution.execution === 'close' ? '收盘成交（日频理想化）' : '次日开盘'],
+                    ['单边滑点', execution.slippage == null ? '--' : `${(execution.slippage * 100).toFixed(2)}%`],
+                    ['手续费', execution.commission == null ? '--' : `${(execution.commission * 100).toFixed(2)}%`],
+                    ['初始仓位', execution.initial_exposure == null ? '--' : `${execution.initial_exposure * 100}%`],
+                    ['总仓位上限', execution.max_exposure == null ? '--' : `${execution.max_exposure * 100}%`]];
+                return `<div class="detail-panel"><h4>RL 模型与执行设置</h4>
+                    <p>模型根据三周期波谷看涨、波峰看跌概率，以及市场和持仓状态提议目标仓位；Backtrader 执行并记录实际成交。</p>
+                    ${pairs.map(([label,value]) => `<div class="detail-item"><span>${escapeHtml(label)}:</span><span>${escapeHtml(value == null ? '--' : String(value))}</span></div>`).join('')}
+                    <p>“满一个月”是本次记录的审计条件；原模型未设置最短持仓硬约束。</p></div>`;
+            }
             const buyRules = pickRuleArray(
                 cfg,
                 sm,
@@ -1617,7 +1641,12 @@
                 "买入因子",
                 "卖出因子",
                 "已平仓股票表现",
-                "期末持仓股票表现"
+                "期末持仓股票表现",
+                "板块持仓周期",
+                "板块持仓周期文件",
+                "板块持仓周期统计",
+                "年度回测指标",
+                "审计文件"
             ]);
             return Object.entries(summary || {})
                 .filter(([key]) => !hidden.has(key))
@@ -1801,6 +1830,7 @@
                 : (Array.isArray(summary["回测标的"]) ? summary["回测标的"] : []);
             const closedStockPerformance = Array.isArray(summary["已平仓股票表现"]) ? summary["已平仓股票表现"] : [];
             const openStockPerformance = Array.isArray(summary["期末持仓股票表现"]) ? summary["期末持仓股票表现"] : [];
+            const sectorHoldingCycles = Array.isArray(summary["板块持仓周期"]) ? summary["板块持仓周期"] : [];
             const strategyParamsPanel = buildStrategyParamsPanelHtml(config);
             return `
                         <div class="detail-panel portfolio-pict-panel" style="grid-column: 1 / -1;" data-run-tag="${escapeHtml(data.id)}">
@@ -1833,7 +1863,7 @@
                         </div>
                         <div class="detail-panel">
                             <h4>保存文件</h4>
-                            <div class="code-block">${escapeHtml(JSON.stringify(data.saved_paths || {}, null, 2))}</div>
+                            <div class="code-block">${escapeHtml(JSON.stringify({...data.saved_paths, ...summary["审计文件"]}, null, 2))}</div>
                         </div>
                         <div class="detail-panel">
                             <h4>已平仓股票表现</h4>
@@ -1843,8 +1873,85 @@
                             <h4>期末持仓股票表现</h4>
                             ${renderOpenStockPerformance(openStockPerformance)}
                         </div>
+                        ${sectorHoldingCycles.length ? `<div class="detail-panel rl-audit-records" style="grid-column: 1 / -1;" data-record-id="${escapeHtml(data.id)}">
+                            <h4>连续回测的年度指标</h4>
+                            ${renderSectorYears(summary["年度回测指标"] || [])}
+                            <h4>板块持仓周期</h4>
+                            <p>同一板块首次建仓至完全清仓算一个周期；中途加减仓不重置。一个月按下月同日判断。未平仓行的净盈亏包含已实现部分和浮动部分，未扣未来卖出费用。</p>
+                            <p>收益率 = 事件净盈亏 / 累计买入成交额，并非资金年化收益率。</p>
+                            ${renderSectorHoldingCycles(sectorHoldingCycles)}
+                        </div>` : ''}
                     `;
         }
+
+        function renderSectorHoldingCycles(items) {
+            if (!Array.isArray(items) || !items.length) {
+                return '<div class="code-block">未记录板块级持仓周期</div>';
+            }
+            const pct = (x) => x == null ? '--' : `${(Number(x) * 100).toFixed(2)}%`;
+            const money = (x) => x == null ? '--' : Number(x).toLocaleString('zh-CN', {maximumFractionDigits: 2});
+            const reasons = {policy: '普通策略', risk: '风控', risk_and_policy: '风控及策略', open: '尚未清仓'};
+            const rows = items.map((item) => `
+                <tr data-cycle-code="${escapeHtml(item.code)}" data-cycle-status="${escapeHtml(item.status)}" data-early-exit="${item.early_full_exit ? '1' : '0'}">
+                    <td>${escapeHtml(item.code || "--")}</td>
+                    <td>${item.status === 'closed' ? '已清仓' : '持仓中'}</td>
+                    <td>${escapeHtml(toDisplay(item.entry_date))}</td>
+                    <td>${escapeHtml(item.exit_date || item.valuation_date || '--')}</td>
+                    <td>${escapeHtml(toDisplay(item.holding_calendar_days))}</td>
+                    <td>${escapeHtml(toDisplay(item.holding_trading_days))}</td>
+                    <td>${item.early_full_exit ? '未满月清仓' : item.minimum_month_met ? '已满月' : '未结束，未满月'}</td>
+                    <td>${money(item.realized_net_pnl)}</td>
+                    <td>${money(item.unrealized_net_pnl)}</td>
+                    <td>${money(item.net_pnl)}</td>
+                    <td>${pct(item.return_on_cost)}</td>
+                    <td>${escapeHtml(toDisplay(item.buy_count))} / ${escapeHtml(toDisplay(item.sell_count))}</td>
+                    <td>${escapeHtml(reasons[item.exit_reason] || item.exit_reason || '--')}</td>
+                </tr>
+            `).join("");
+            return `<div class="sector-cycle-controls">
+                <input type="search" class="cycle-code-filter" placeholder="输入板块代码" oninput="filterSectorCycles(this)" aria-label="筛选板块代码">
+                <select class="cycle-status-filter" onchange="filterSectorCycles(this)" aria-label="筛选持仓周期状态"><option value="">全部周期</option value="open">持仓中</option value="closed">已清仓</option><option value="early">未满月清仓</option></select>
+                <button type="button" onclick="downloadSectorRecords(this,'cycles')">下载全部板块周期 CSV</button>
+                <span class="cycle-count">${items.length} 个周期</span>
+                <div class="stock-performance-wrap" style="max-height:520px;overflow:auto"><table class="stock-performance-table">
+                <thead><tr><th>板块</th><th>状态</th><th>开仓日</th><th>清仓/估值日</th><th>自然日</th><th>交易日</th><th>满月检查</th><th>已实现净盈亏</th><th>未实现净盈亏</th><th>总净盈亏</th><th>投入收益率</th><th>买/卖笔数</th><th>最后退出原因</th></tr></thead>
+                <tbody>${rows}</tbody></table></div></div>`;
+        }
+
+        function renderSectorYears(items) {
+            const pct = (x) => `${(Number(x) * 100).toFixed(2)}%`;
+            return `<p>账户连续运行，各年不重置资金。年度收益包含相对上年末的首日涨跌；2026 年仅截至 8 月。</p>
+                <button type="button" onclick="downloadSectorRecords(this,'years')">下载年度指标 CSV</button>
+                <div class="stock-performance-wrap"><table class="stock-performance-table"><thead><tr><th>年份</th><th>收益率</th><th>年内最大回撤</th><th>平均仓位</th><th>成交笔数</th></tr></thead><tbody>
+                ${items.map(r => `<tr><td>${escapeHtml(String(r.year))}</td><td>${pct(r.total_return)}</td><td>${pct(r.max_drawdown)}</td><td>${pct(r.mean_exposure)}</td><td>${escapeHtml(String(r.order_count))}</td></tr>`).join('')}
+                </tbody></table></div>`;
+        }
+
+        window.filterSectorCycles = function (control) {
+            const root = control.closest('.sector-cycle-controls');
+            const code = root.querySelector('.cycle-code-filter').value.trim().toUpperCase();
+            const status = root.querySelector('.cycle-status-filter').value;
+            let count = 0;
+            root.querySelectorAll('tbody tr').forEach(row => {
+                const match = row.dataset.cycleCode.includes(code) && (!status || (status === 'early' ? row.dataset.earlyExit === '1' : row.dataset.cycleStatus === status));
+                row.hidden = !match;
+                if (match) count++;
+            });
+            root.querySelector('.cycle-count').textContent = `${count} 个周期`;
+        };
+
+        window.downloadSectorRecords = function (button, kind) {
+            const id = button.closest('[data-record-id]').dataset.recordId;
+            const item = findBacktestItem(id);
+            const rows = item?.summary?.[kind === 'cycles' ? '板块持仓周期' : '年度回测指标'] || [];
+            if (!rows.length) return;
+            const keys = Object.keys(rows[0]);
+            const quote = value => '"' + String(value == null ? '' : value).replace(/"/g, '""') + '"';
+            const csv = '\ufeff' + [keys.map(quote).join(','), ...rows.map(row => keys.map(key => quote(row[key])).join(','))].join('\r\n');
+            const url = URL.createObjectURL(new Blob([csv], {type: 'text/csv;charset=utf-8'}));
+            const link = document.createElement('a');link.href = url;link.download = `${id}_${kind}.csv`;link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        };
 
         function createRecordCardElement(data, nested) {
             const sm = metricsSource(data);

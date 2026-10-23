@@ -987,6 +987,32 @@ def write_partition(df: pd.DataFrame, root: Path, name: str, date_value: str) ->
     return out
 
 
+def prepare_constituent_snapshot(
+    members: pd.DataFrame, snapshot_date: str, run_id: str
+) -> pd.DataFrame:
+    member_df = members.rename(
+        columns={"指数代码": "sector_code", "板块名称": "sector_name",
+                 "股票代码": "stock_code", "市场": "exchange"}
+    ).copy()
+    member_df["sector_code"] = member_df["sector_code"].astype(str).str.zfill(6) + ".THS"
+    member_df["snapshot_id"] = f"snapshot_{snapshot_date.replace('-', '')}_{run_id[-8:]}"
+    member_df["analysis_date"] = snapshot_date
+    # 无成分的源端占位记录含空字符串，仍保持数值列的 nullable int64 schema。
+    for column in ("本地市场ID", "成分排序"):
+        if column in member_df:
+            member_df[column] = pd.to_numeric(
+                member_df[column].replace("", pd.NA), errors="raise"
+            ).astype("Int64")
+    stock_codes = member_df["stock_code"].astype("string").str.strip()
+    missing_stock = stock_codes.isna() | stock_codes.eq("")
+    is_beijing = stock_codes.str.upper().str.endswith(".BJ").fillna(False)
+    member_df["eligible"] = (~missing_stock & ~is_beijing).astype(bool)
+    member_df["exclusion_reason"] = np.where(
+        missing_stock, "源端缺少成分股", np.where(is_beijing, "北交所强制排除", None)
+    )
+    return member_df
+
+
 def run_sector_research(
     *,
     sectors: pd.DataFrame,
@@ -1100,19 +1126,7 @@ def run_sector_research(
     write_partition(result_df, base, "assessments", resolved_date)
     write_partition(dim_df, base, "dimension_scores", resolved_date)
     write_partition(audit, base, "market_features", resolved_date)
-    member_df = members.rename(
-        columns={
-            "指数代码": "sector_code",
-            "板块名称": "sector_name",
-            "股票代码": "stock_code",
-            "市场": "exchange",
-        }
-    ).copy()
-    member_df["sector_code"] = member_df["sector_code"].astype(str).str.zfill(6) + ".THS"
-    member_df["snapshot_id"] = f"snapshot_{resolved_snapshot_date.replace('-', '')}_{run_id[-8:]}"
-    member_df["analysis_date"] = resolved_snapshot_date
-    member_df["eligible"] = ~member_df["stock_code"].astype(str).str.upper().str.endswith(".BJ")
-    member_df["exclusion_reason"] = np.where(member_df["eligible"], None, "北交所强制排除")
+    member_df = prepare_constituent_snapshot(members, resolved_snapshot_date, run_id)
     write_partition(member_df, base, "constituent_snapshots_raw", resolved_snapshot_date)
     write_partition(
         member_df[member_df["eligible"]].copy(),

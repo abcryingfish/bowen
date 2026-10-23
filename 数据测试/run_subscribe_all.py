@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -35,8 +36,8 @@ KLINE_FREQUENCY = ["15s", "1min"]
 DERIVED_TYPE = "north_bound"
 DERIVED_CODES = ["SCHKSBSH.HT", "SCHKSBSZ.HT", "SCSHNBHK.HT", "SCSZNBHK.HT"]
 
-USER = "MDIL1_01042"
-PASSWORD = "weS._+7atE4Vdr"
+USER = os.getenv("INSIGHT_USER", "")
+PASSWORD = os.getenv("INSIGHT_PASSWORD", "")
 
 
 class SubscribeCollector:

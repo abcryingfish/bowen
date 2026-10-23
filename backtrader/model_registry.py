@@ -10,13 +10,19 @@ from models.zxw_factor_check_only import runner as zxw_factor_check_runner
 from models.zxw_factor_check_profit_threshold_dual_assumption import (
     runner as zxw_factor_check_profit_threshold_dual_assumption_runner,
 )
+from models.zxw_factor_check_profit_threshold_dual_assumption_legacy import runner as zxw_profit_legacy_runner
 from models.zxw_factor_check_sell_signal_step_position import (
     runner as zxw_factor_check_sell_signal_step_position_runner,
 )
 from models.zxw_factor_check_sell_signal_profit20_step_position import (
     runner as zxw_factor_check_sell_signal_profit20_step_position_runner,
 )
+from models.zxw_factor_check_sell_signal_profit20_step_position_financing import (
+    runner as zxw_factor_check_sell_signal_profit20_step_position_financing_runner,
+)
 from models.zxw_factor_check_base_threshold import runner as zxw_factor_check_base_threshold_runner
+from models.rl_sector_allocator import runner as rl_sector_runner
+from models.rl_sector_allocator_v5 import runner as rl_sector_v5_runner
 
 ProgressCallback = Callable[[str, int, str], None]
 
@@ -141,6 +147,39 @@ def _doc_zxw_factor_check_sell_signal_profit20_step_position() -> str:
     )
 
 
+def _doc_zxw_factor_check_sell_signal_profit20_step_position_financing() -> str:
+    return (
+        "<p><strong>ZXW组合规则(20%盈利门槛+卖出信号阶梯减仓+可融)</strong>："
+        "个股保留原盈利门槛和阶梯卖出，组合总仓位改为<strong>全市场E/P原始线性</strong>。</p>"
+        "<p><strong>E/P及目标仓位</strong>：沪深A股有效样本的TTM归母净利润合计÷总市值合计，"
+        "纳入亏损，不做20日平滑；E/P不随网页选股池改变。"
+        "原比例p=50%+50%×clip((E/P−4%)/4%,0,1)，在原刻度按<strong>每2个百分点四舍五入（半格向上）</strong>；"
+        "股票目标市值=2×取整后的p×扣费后自有净资产。"
+        "E/P≤4%、5%、6%、7%、≥8%分别对应<strong>100%、124%、152%、176%、200%</strong>股票仓位。</p>"
+        "<p><strong>组合调仓</strong>：目标档位变化、实际股票市值/(2×净资产)偏离原目标至少2个百分点，"
+        "或动态融资额度不足时调整；未成交受阻则重试。"
+        "提高仓位：按<strong>现有未锁买持仓的市值比例加仓，允许突破单股2%</strong>，"
+        "首日包括已计划建仓的持仓，资金不足可融资。"
+        "降低仓位或授信收缩：按<strong>全部持仓市值比例减仓，不受盈利20%和卖出信号限制，且不新增个股锁买状态</strong>。"
+        "组合减仓真实成交后同比缩放阶梯基数和累计已卖股数；既有个股信号锁买保留，完全清仓后解除。"
+        "取消原现金&gt;10%等额补仓分支；没有可加仓持仓则保留现金。</p>"
+        "<p><strong>个股买卖</strong>：买入因子触发时仍尽量买到净资产2%，所有买单受E/P目标和2倍上限约束。"
+        "个股信号卖出仍须有卖出信号且盈利&gt;20%；以本轮持股基数为准，"
+        "盈利≤50%时每次10%、累计最多30%；50%&lt;盈利≤100%时累计至少补到30%，"
+        "此后每次10%、最多80%；盈利&gt;100%时累计至少补到80%，此后每次10%直到清仓。"
+        "个股信号部分卖出后至清仓前禁止加仓。</p>"
+        "<p><strong>利息与收益</strong>：年利率<strong>6%</strong>，实际借款本金按自然日/365单利计提，"
+        "未付利息不重复计息；卖出回款先还息后还本。收益和回撤均按扣除负债、手续费及利息后的"
+        "自有净资产计算；融资额度随净资产变化，最大1倍融资。"
+        "结果保存逐日E/P、调仓计划、融资账本及逐笔真实成交资金账本；买入持有基准不融资。</p>"
+        "<p><strong>执行与限制</strong>：<strong>当天收盘E/P决定仓位、按当天收盘价模拟成交（Backtrader CoC）</strong>，"
+        "这是理想化回测假设，实盘不能保证取得最终E/P后仍成交在同一收盘价。"
+        "保留1100自然日回溯首日选股、单日涨跌幅绝对值&gt;9.8%禁买卖；缺当日行情或无成交量不交易。"
+        "受阻可能暂时超过目标或融资上限，会记录缺口并重试；缺E/P则报错，不沿用旧值。"
+        "尾日未成交订单不虚构成交或借款；前端买卖因子各至少一个，不做子集穷举。</p>"
+    )
+
+
 def _doc_zxw_factor_check_base_threshold() -> str:
     return (
         "<p><strong>ZXW 组合规则（因子检验 + 基本面阈值）</strong>"
@@ -159,6 +198,32 @@ def _doc_zxw_factor_check_base_threshold() -> str:
 
 
 REGISTRY: dict[str, ModelEntry] = {
+    "rl_sector_allocator_v5": ModelEntry(
+        id="rl_sector_allocator_v5",
+        title="881板块RL v5（执行修复研究）",
+        description_html=("<p>固定90个881板块，PPO/LSTM与Backtrader逐日交互，小数份额。"
+            "初始80%、总上限95%、0.5%单边滑点、0.03%手续费。</p>"
+            "<p>v5修复最小必要减仓及普通调仓门槛；与旧v4独立保存。"
+            "参数在 backtrader/models/rl_sector_allocator_v5/run_config.json。</p>"
+            "<p>2017–2021训练、2022选模；2024–2025为已查看过区间的修复复核。"
+            "历史重构概率，非实盘推荐。须输入完整90板块；快照截至2025-12-31，仅推理回放。</p>"),
+        web_runnable=True,
+        uses_frontend_buy_sell_rules=False,
+        run=rl_sector_v5_runner.run,
+    ),
+    "rl_sector_allocator": ModelEntry(
+        id="rl_sector_allocator",
+        title="881板块RL v4（旧版问题留档）",
+        description_html=("<p>固定90个881板块，PPO/LSTM逐日与Backtrader交互，支持小数份额。"
+            "初始80%、总仓位上限95%，0.5%单边滑点，0.03%手续费。</p>"
+            "<p>参数位于 backtrader/models/rl_sector_allocator/run_config.json；支持收盘/次日开盘。"
+            "须选择完整90板块，当前快照截至2025-12-31；不使用前端买卖因子规则。</p>"
+            "<p>v4逐笔审计发现调仓门槛和风险减仓行为问题，仅保留用于追溯比较。"
+            "修复研究见独立v5。历史重构概率，非实盘推荐；这里只推理回测，不执行训练。</p>"),
+        web_runnable=True,
+        uses_frontend_buy_sell_rules=False,
+        run=rl_sector_runner.run,
+    ),
     "ths_monthly_threshold": ModelEntry(
         id="ths_monthly_threshold",
         title="THS板块月度因子等权",
@@ -183,6 +248,21 @@ REGISTRY: dict[str, ModelEntry] = {
         uses_frontend_buy_sell_rules=True,
         run=zxw_factor_check_profit_threshold_dual_assumption_runner.run,
     ),
+    "zxw_factor_check_profit_threshold_dual_assumption_legacy": ModelEntry(
+        id="zxw_factor_check_profit_threshold_dual_assumption_legacy",
+        title="ZXW组合规则(双假设+卖出阈值+卖出信号清仓)（旧版20260617）",
+        description_html=("<p><strong>旧版20260617：独立保留历史交易规则，不融资。</strong>"
+            "持仓且卖出因子触发时清仓，不要求盈利20%；优先处理盈利阈值："
+            "盈利&gt;50%且&lt;100%时仅半仓卖出一次，盈利&gt;100%时清仓。部分卖出后锁买至清仓。</p>"
+            "<p>强买尽量买到2%；预计现金&gt;10%时等额补仓，排除卖出信号标的及锁买标的，可突破2%。"
+            "首日回溯1100自然日最多50只；单日涨跌幅绝对值&gt;9.8%禁止买卖。"
+            "采用当日收盘CoC理想化成交、佣金万三，结束日期不包含。</p>"
+            "<p>来源：历史记录20260617_144550对应规则，代码恢复自2026-06-18 Git快照97ccb89b。"
+            "前端买卖因子均有效；读取当前本地数据，不代表恢复了当时的数据快照。</p>"),
+        web_runnable=True,
+        uses_frontend_buy_sell_rules=True,
+        run=zxw_profit_legacy_runner.run,
+    ),
     "zxw_factor_check_sell_signal_step_position": ModelEntry(
         id="zxw_factor_check_sell_signal_step_position",
         title="ZXW组合规则(卖出信号阶梯减仓)",
@@ -198,6 +278,14 @@ REGISTRY: dict[str, ModelEntry] = {
         web_runnable=True,
         uses_frontend_buy_sell_rules=True,
         run=zxw_factor_check_sell_signal_profit20_step_position_runner.run,
+    ),
+    "zxw_factor_check_sell_signal_profit20_step_position_financing": ModelEntry(
+        id="zxw_factor_check_sell_signal_profit20_step_position_financing",
+        title="ZXW组合规则(20%盈利门槛+卖出信号阶梯减仓+可融)",
+        description_html=_doc_zxw_factor_check_sell_signal_profit20_step_position_financing(),
+        web_runnable=True,
+        uses_frontend_buy_sell_rules=True,
+        run=zxw_factor_check_sell_signal_profit20_step_position_financing_runner.run,
     ),
     "zxw_factor_check_base_threshold": ModelEntry(
         id="zxw_factor_check_base_threshold",
@@ -236,14 +324,19 @@ def list_models_public() -> list[dict[str, Any]]:
                 "description_html": e.description_html,
                 "web_runnable": e.web_runnable,
                 "uses_frontend_buy_sell_rules": e.uses_frontend_buy_sell_rules,
+                "runtime_capabilities": {"fast_feed": True, "stage_timings": True, "current_date": True},
             }
         )
     order = [
+        "rl_sector_allocator_v5",
+        "rl_sector_allocator",
         "ths_monthly_threshold",
         "zxw_factor_check_only",
         "zxw_factor_check_profit_threshold_dual_assumption",
+        "zxw_factor_check_profit_threshold_dual_assumption_legacy",
         "zxw_factor_check_sell_signal_step_position",
         "zxw_factor_check_sell_signal_profit20_step_position",
+        "zxw_factor_check_sell_signal_profit20_step_position_financing",
         "zxw_factor_check_base_threshold",
         "zxw_init_10pct_snapshot",
         "configurable_signal_rules",
@@ -270,6 +363,7 @@ def run_registered_model(
     frontend_buy_operator: str,
     frontend_sell_operator: str,
     progress: ProgressCallback | None,
+    model_parameters: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     entry = REGISTRY.get(model_id)
     if entry is None:
@@ -279,6 +373,7 @@ def run_registered_model(
         raise ValueError(
             f"模型 {model_id!r} 不支持网页回测任务；请改用 web_runnable 为 true 的 adopt_model。"
         )
+    extra = {"model_parameters": model_parameters} if model_id in ("rl_sector_allocator", "rl_sector_allocator_v5") else {}
     return entry.run(
         codes=codes,
         start_date=start_date,
@@ -289,4 +384,5 @@ def run_registered_model(
         frontend_buy_operator=frontend_buy_operator,
         frontend_sell_operator=frontend_sell_operator,
         progress=progress,
+        **extra,
     )

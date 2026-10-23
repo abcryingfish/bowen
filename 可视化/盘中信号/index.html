@@ -1,0 +1,1946 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>盘中信号 · 实时观察</title>
+  <link rel="icon" href="data:,">
+  <script>
+    // 旧的本机端口入口兼容；正式页面与接口均跟随主站地址。
+    if (location.port === '8091' && (location.pathname === '/' || location.pathname === '/index.html')) {
+      const target = new URL('/盘中信号/index.html', location.href);
+      target.port = '8086'; target.search = location.search; target.hash = location.hash;
+      location.replace(target.href);
+    }
+  </script>
+  <style>
+    :root { color-scheme: light; font-family: "Microsoft YaHei", "PingFang SC", sans-serif; color: #243248; background: #f4f6f9; }
+    * { box-sizing: border-box; } body { margin: 0; } main { max-width: 1120px; margin: 52px auto; padding: 0 24px; }
+    .eyebrow { color: #758095; font-size: 12px; letter-spacing: 2px; } h1 { font-size: 30px; margin: 8px 0; font-weight: 650; }
+    .intro, .note { color: #6d7889; line-height: 1.8; font-size: 13px; } .top { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+    .panel { background: white; border: 1px solid #e4e9ef; border-radius: 14px; margin-top: 24px; overflow: hidden; }
+    .control { display: flex; justify-content: space-between; align-items: center; padding: 22px 24px; gap: 20px; }
+    .status { display: flex; align-items: center; gap: 10px; font-weight: 600; } .dot { width: 9px; height: 9px; background: #9ca6b5; border-radius: 50%; }
+    .active .dot { background: #218565; box-shadow: 0 0 0 4px #e6f4ed; } .error .dot { background: #cf583e; }
+    #message { font-size: 13px; color: #778195; margin: 9px 0 0; } button { font: inherit; cursor: pointer; }
+    button[role="switch"] { border: 0; border-radius: 8px; padding: 11px 24px; background: #237e64; color: white; min-width: 126px; }
+    button[aria-checked="true"] { background: #edf2f0; color: #28684f; border: 1px solid #cddfd6; }
+    button:disabled { opacity: .55; cursor: not-allowed; } .stats { border-top: 1px solid #edf0f4; display: grid; grid-template-columns: repeat(4, 1fr); padding: 20px 24px; gap: 16px; }
+    #market-message { font-size: 13px; color: #778195; margin: 9px 0 0; } .control + .control { border-top: 1px solid #edf0f4; }
+    .label { color: #8590a0; font-size: 12px; } .value { margin-top: 7px; font-size: 21px; font-variant-numeric: tabular-nums; } .value.small { font-size: 15px; line-height: 28px; }
+    .list-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 19px 24px; }
+    h2 { margin: 0; font-size: 16px; } input { border: 1px solid #dde3eb; border-radius: 7px; padding: 9px 11px; font: inherit; font-size: 12px; width: 180px; }
+    .table-wrap { overflow-x: auto; } table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
+    th { padding: 12px 24px; color: #8290a0; font-weight: 400; background: #fafbfd; font-size: 12px; border-block: 1px solid #edf0f4; }
+    td { padding: 16px 24px; border-bottom: 1px solid #f0f2f6; font-size: 13px; } .code { font-weight: 650; font-variant-numeric: tabular-nums; }
+    .tag { display: inline-block; font-size: 11px; padding: 5px 8px; border-radius: 5px; margin: 2px 6px 2px 0; color: #28765d; background: #edf7f1; }
+    .tag.sell { color: #a86537; background: #fff3e8; } #empty { text-align: center; padding: 48px 20px; color: #8d97a5; font-size: 13px; }
+    #error { display: none; padding: 12px 16px; border: 1px solid #f1d7ce; background: #fff7f2; border-radius: 8px; color: #ac563a; font-size: 13px; margin-top: 18px; }
+    .foot { display: flex; justify-content: space-between; gap: 20px; padding-top: 17px; font-size: 12px; color: #919aa7; } #connection { white-space: nowrap; }
+    /* 密集观察布局：信号表每行 21px，桌面和窄屏使用同一行距。 */
+    main { margin: 12px auto; padding: 0 12px; }
+    h1 { font-size: 22px; margin: 2px 0; }
+    .intro, .note { line-height: 1.4; font-size: 12px; }
+    p.note { margin: 6px 0; }
+    .panel { margin-top: 8px; border-radius: 6px; }
+    .control { padding: 6px 10px; gap: 10px; }
+    .status { font-size: 13px; gap: 7px; }
+    #message, #market-message { margin: 2px 0 0; font-size: 12px; line-height: 16px; }
+    button[role="switch"] { padding: 5px 12px; border: 1px solid transparent; min-width: 112px; font-size: 13px; border-radius: 5px; flex-shrink: 0; }
+    button[aria-checked="true"] { border-color: #cddfd6; }
+    .stats { padding: 5px 10px; gap: 8px; grid-template-columns: .7fr .7fr 1.3fr 1.6fr 1fr; }
+    .value { margin-top: 1px; font-size: 17px; line-height: 21px; }
+    .value.small { font-size: 13px; line-height: 21px; }
+    .list-head { padding: 5px 10px; }
+    h2 { font-size: 14px; }
+    input { padding: 4px 7px; border-radius: 4px; width: 190px; }
+    th { padding: 3px 10px; line-height: 16px; }
+    td { padding: 1px 10px; font-size: 12px; line-height: 18px; }
+    .tag { font-size: 11px; line-height: 16px; padding: 0 4px; margin: 0 4px 0 0; border-radius: 3px; vertical-align: middle; }
+    tbody tr:hover { background: #f8fafc; }
+    .change { font-variant-numeric: tabular-nums; } .change.up { color: #cf3d3d; } .change.down { color: #218565; }
+    .selection { border-top: 1px solid #edf0f4; padding: 6px 10px; }
+    .signal-options { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 4px 0; }
+    .signal-options label { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; }
+    .signal-options input { width: auto; margin: 0; accent-color: #237e64; }
+    #apply-selection { padding: 3px 10px; border: 1px solid #cddfd6; border-radius: 4px; background: #edf7f1; font-size: 12px; }
+    .signals-cell { white-space: normal; max-width: 400px; } .tag { white-space: nowrap; }
+    .list-head { flex-wrap: wrap; }
+    .list-filters { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .records-panel { overflow: visible; }
+    .signal-filter { position: relative; width: 190px; }
+    .signal-filter summary { cursor: pointer; font-size: 12px; color: #28684f; padding: 4px 7px; border: 1px solid #dde3eb; border-radius: 4px; background: white; }
+    .filter-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; width: min(340px, calc(100vw - 32px)); padding: 8px 10px; border: 1px solid #dde3eb; border-radius: 5px; background: white; box-shadow: 0 4px 14px #24324820; }
+    .filter-menu .signal-options { flex-direction: column; gap: 7px; max-height: 50vh; overflow-y: auto; }
+    .filter-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 4px 0; }
+    .filter-actions button { padding: 2px 8px; border: 1px solid #cddfd6; border-radius: 4px; background: #edf7f1; font-size: 12px; }
+    .day-picker { display: flex; align-items: center; gap: 6px; position: relative; }
+    .day-picker-toggle { border: 1px solid #dde3eb; border-radius: 4px; padding: 4px 9px; color: #28684f; background: white; font: inherit; font-size: 12px; }
+    .day-picker-toggle:hover, .day-picker-toggle[aria-expanded="true"] { border-color: #9fcdbb; background: #f3faf6; }
+    .day-picker-toggle:disabled { opacity: .7; cursor: not-allowed; }
+    .day-calendar { position: absolute; left: 56px; top: calc(100% + 5px); z-index: 8; width: 252px; padding: 10px; border: 1px solid #dde3eb; border-radius: 7px; background: white; box-shadow: 0 5px 18px #24324825; }
+    .day-calendar[hidden] { display: none; }
+    .calendar-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .calendar-head strong { color: #344258; font-size: 13px; }
+    .calendar-nav { width: 24px; height: 24px; padding: 0; border: 1px solid #dde3eb; border-radius: 4px; color: #28684f; background: #f7faf8; }
+    .calendar-nav:hover { border-color: #9fcdbb; background: #edf7f1; }
+    .calendar-week, .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; }
+    .calendar-week span { color: #9aa3af; font-size: 11px; line-height: 20px; }
+    .calendar-day { width: 28px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; color: #c3c8d0; background: transparent; font-size: 12px; justify-self: center; cursor: default; }
+    .calendar-day.available { color: #28684f; background: #edf7f1; border-color: #cddfd6; cursor: pointer; font-weight: 600; }
+    .calendar-day.available:hover { background: #dcefe5; border-color: #8fc3aa; }
+    .calendar-day.selected { color: white; background: #237e64; border-color: #237e64; }
+    .calendar-day.today { box-shadow: inset 0 -2px 0 #d5a84d; }
+    .calendar-day:disabled { opacity: 1; }
+    .calendar-hint { margin-top: 8px; color: #8b95a3; font-size: 11px; line-height: 16px; }
+    .history-badge { color: #8b6b28; background: #fff7df; border: 1px solid #f0dfae; border-radius: 4px; padding: 3px 7px; font-size: 12px; }
+    #empty { padding: 16px 10px; }
+    #error { margin-top: 6px; padding: 6px 10px; }
+    .foot { padding-top: 6px; gap: 10px; line-height: 16px; }
+    @media(max-width: 640px) { main { margin: 8px auto; padding: 0 6px; } .stats { grid-template-columns: 1fr 1fr; gap: 4px 8px; } th, td { padding-left: 6px; padding-right: 6px; } .foot { flex-direction: column; gap: 2px; } .top { align-items: flex-start; } input { width: 160px; } }
+/* 直接复制因子检验页使用的 edge_float.css，保留蓝色渐变与光效。 */
+:root { --text-main: #d1d4dc; }
+        /* 侧边悬浮标组：外层定位，内层圆形按钮，悬停弹出菜单。 */
+        .edge-float-cluster {
+            position: fixed;
+            z-index: 10050;
+            --edge-float-size: 52px;
+            --edge-float-blue: #4da3ff;
+            --edge-float-blue-glow: rgba(77, 163, 255, 0.55);
+            width: var(--edge-float-size);
+            height: var(--edge-float-size);
+            pointer-events: auto;
+        }
+
+        /* 万花筒 Canvas + 外圈光晕；浮标尺寸保持 52px。 */
+        .edge-float-hud {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            width: 100%;
+            height: 100%;
+            box-sizing: border-box;
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            border: 1px solid rgba(255, 68, 40, 0.55);
+            background: #000;
+            box-shadow:
+                0 0 0 1px rgba(0, 0, 0, 0.55),
+                0 0 10px rgba(255, 0, 0, 0.38),
+                0 0 20px rgba(255, 50, 0, 0.32),
+                inset 0 0 22px rgba(0, 0, 0, 0.58);
+            cursor: grab;
+            touch-action: none;
+            user-select: none;
+            transition: border-color 0.2s ease, transform 0.2s ease;
+            animation: edge-float-hud-halo-pulse 3s ease-in-out infinite;
+        }
+
+        .edge-float-hud::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: 50%;
+            pointer-events: none;
+            z-index: 0;
+            background: radial-gradient(circle, rgba(255, 0, 0, 0.2) 0%, rgba(0, 0, 0, 0) 70%);
+            animation: edge-float-hud-breathe-glow 3s ease-in-out infinite alternate;
+        }
+
+        .edge-float-hud:hover {
+            border-color: rgba(255, 120, 90, 0.82);
+            animation-duration: 2.4s;
+        }
+
+        .edge-float-hud:hover::before {
+            animation-duration: 2.4s;
+        }
+
+        .edge-float-hud:active {
+            cursor: grabbing;
+            transform: scale(0.96);
+        }
+
+        .edge-float-mangekyo-canvas {
+            position: relative;
+            z-index: 1;
+            display: block;
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            pointer-events: none;
+            object-fit: cover;
+        }
+
+        @keyframes edge-float-hud-halo-pulse {
+
+            0%,
+            100% {
+                box-shadow:
+                    0 0 0 1px rgba(0, 0, 0, 0.55),
+                    0 0 8px rgba(255, 40, 0, 0.32),
+                    0 0 16px rgba(255, 60, 0, 0.22),
+                    inset 0 0 18px rgba(0, 0, 0, 0.55);
+            }
+
+            50% {
+                box-shadow:
+                    0 0 0 1px rgba(0, 0, 0, 0.55),
+                    0 0 14px rgba(255, 50, 20, 0.5),
+                    0 0 28px rgba(255, 80, 40, 0.36),
+                    inset 0 0 22px rgba(0, 0, 0, 0.62);
+            }
+        }
+
+        @keyframes edge-float-hud-breathe-glow {
+            0% {
+                opacity: 0.3;
+                transform: scale(1);
+            }
+
+            100% {
+                opacity: 0.8;
+                transform: scale(1.06);
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+
+            .edge-float-hud,
+            .edge-float-hud::before {
+                animation-duration: 6s;
+            }
+        }
+
+        .edge-float-menu {
+            position: fixed;
+            z-index: 10051;
+            display: none;
+            flex-direction: column;
+            gap: 7px;
+            min-width: 184px;
+            padding: 11px 11px 12px;
+            isolation: isolate;
+            overflow: hidden;
+            border-radius: 10px;
+            border: 1px solid rgba(72, 118, 178, 0.3);
+            background:
+                linear-gradient(125deg, rgba(55, 120, 200, 0.09) 0%, transparent 42%, transparent 100%),
+                linear-gradient(315deg, rgba(30, 72, 140, 0.07) 0%, transparent 38%),
+                repeating-linear-gradient(0deg,
+                    transparent 0,
+                    transparent 3px,
+                    rgba(70, 120, 180, 0.032) 3px,
+                    rgba(70, 120, 180, 0.032) 4px),
+                repeating-linear-gradient(90deg,
+                    transparent 0,
+                    transparent 3px,
+                    rgba(70, 120, 180, 0.026) 3px,
+                    rgba(70, 120, 180, 0.026) 4px),
+                linear-gradient(180deg, rgba(16, 36, 72, 0.9) 0%, rgba(8, 22, 48, 0.94) 100%);
+            box-shadow:
+                0 0 0 1px rgba(24, 48, 88, 0.55),
+                0 10px 36px rgba(4, 12, 32, 0.55),
+                0 0 24px rgba(30, 70, 140, 0.22),
+                0 0 48px rgba(50, 100, 180, 0.1),
+                inset 0 1px 0 rgba(255, 255, 255, 0.06),
+                inset 0 -1px 0 rgba(4, 14, 36, 0.55);
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            opacity: 0;
+            transform: translateY(10px) scale(0.97);
+            filter: saturate(1.05);
+            transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), filter 0.22s ease;
+            pointer-events: none;
+        }
+
+        .edge-float-menu::before {
+            content: "";
+            position: absolute;
+            inset: 0;
+            border-radius: inherit;
+            transform-origin: 50% 50%;
+            background: conic-gradient(from 210deg,
+                    transparent 0deg,
+                    rgba(60, 130, 220, 0.16) 38deg,
+                    transparent 76deg,
+                    rgba(100, 160, 230, 0.08) 120deg,
+                    transparent 200deg,
+                    rgba(35, 75, 150, 0.12) 280deg,
+                    transparent 360deg);
+            opacity: 0.4;
+            animation: edge-float-menu-halo-rotate 8s linear infinite;
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .edge-float-menu::after {
+            content: "";
+            position: absolute;
+            left: -5%;
+            right: -5%;
+            top: -60%;
+            height: 38%;
+            background: linear-gradient(to bottom,
+                    transparent,
+                    rgba(140, 190, 240, 0.1) 45%,
+                    rgba(50, 100, 170, 0.05) 55%,
+                    transparent);
+            filter: blur(0.5px);
+            animation: edge-float-menu-scan 2.6s ease-in-out infinite;
+            pointer-events: none;
+            z-index: 0;
+        }
+
+        .edge-float-menu.is-open {
+            display: flex;
+            opacity: 1;
+            transform: translateY(0) scale(1);
+            pointer-events: auto;
+            animation: edge-float-menu-glow-pulse 2.4s ease-in-out infinite;
+        }
+
+        .edge-float-menu.is-open::before {
+            opacity: 0.52;
+        }
+
+        .edge-float-menu-btn.field.btn {
+            position: relative;
+            z-index: 2;
+            width: 100%;
+            text-align: left;
+            font-size: 12px;
+            letter-spacing: 0.04em;
+            min-height: 32px;
+            padding: 7px 11px 7px 13px;
+            margin: 0;
+            border-radius: 6px;
+            line-height: 1.35;
+            color: var(--text-main);
+            cursor: pointer;
+            pointer-events: auto;
+            border: 1px solid rgba(48, 82, 130, 0.65);
+            background: linear-gradient(180deg, rgba(22, 44, 82, 0.82) 0%, rgba(12, 28, 58, 0.88) 100%);
+            box-shadow: inset 0 1px 0 rgba(120, 170, 230, 0.07);
+            transition:
+                border-color 0.18s ease,
+                background 0.18s ease,
+                box-shadow 0.18s ease,
+                color 0.18s ease,
+                transform 0.18s ease;
+        }
+
+        .edge-float-menu-btn.field.btn::before {
+            content: "";
+            position: absolute;
+            left: 0;
+            top: 10%;
+            bottom: 10%;
+            width: 3px;
+            border-radius: 0 2px 2px 0;
+            background: linear-gradient(180deg, transparent, rgba(77, 163, 255, 0.55), transparent);
+            opacity: 0;
+            transition: opacity 0.18s ease;
+        }
+
+        .edge-float-menu-btn.field.btn:hover {
+            border-color: rgba(85, 140, 205, 0.55);
+            background: linear-gradient(180deg, rgba(28, 55, 98, 0.88) 0%, rgba(14, 36, 72, 0.92) 100%);
+            color: #e8f0fc;
+            text-shadow: 0 0 10px rgba(120, 175, 240, 0.35);
+            box-shadow:
+                inset 0 1px 0 rgba(255, 255, 255, 0.05),
+                0 0 14px rgba(50, 110, 190, 0.14);
+            transform: translateX(2px);
+        }
+
+        .edge-float-menu-btn.field.btn:hover::before {
+            opacity: 1;
+        }
+
+        .edge-float-menu-btn.field.btn:active {
+            transform: translateX(1px) scale(0.99);
+        }
+
+        @keyframes edge-float-menu-halo-rotate {
+            from {
+                transform: rotate(0deg);
+            }
+
+            to {
+                transform: rotate(360deg);
+            }
+        }
+
+        @keyframes edge-float-menu-scan {
+            0% {
+                transform: translateY(-120%);
+                opacity: 0;
+            }
+
+            12% {
+                opacity: 0.85;
+            }
+
+            88% {
+                opacity: 0.75;
+            }
+
+            100% {
+                transform: translateY(320%);
+                opacity: 0;
+            }
+        }
+
+        @keyframes edge-float-menu-glow-pulse {
+
+            0%,
+            100% {
+                box-shadow:
+                    0 0 0 1px rgba(18, 38, 72, 0.6),
+                    0 10px 36px rgba(2, 8, 22, 0.58),
+                    0 0 18px rgba(28, 65, 130, 0.16),
+                    0 0 40px rgba(45, 95, 165, 0.08),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+                    inset 0 -1px 0 rgba(4, 12, 32, 0.5);
+            }
+
+            50% {
+                box-shadow:
+                    0 0 0 1px rgba(22, 48, 88, 0.62),
+                    0 12px 40px rgba(2, 10, 28, 0.62),
+                    0 0 28px rgba(35, 80, 155, 0.24),
+                    0 0 52px rgba(55, 110, 185, 0.12),
+                    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+                    inset 0 -1px 0 rgba(4, 14, 36, 0.5);
+            }
+        }
+
+.edge-float-menu { max-height: calc(100dvh - 16px); overflow-y: auto; scrollbar-width: none; }
+.edge-float-menu::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.edge-float-menu-btn.field.btn { flex-shrink: 0; }
+.edge-float-hud:focus-visible { outline: 3px solid #4da3ff; outline-offset: 4px; }
+
+/* 主内容使用因子检验页深色色板，悬浮菜单使用其独立蓝色样式。 */
+:root { color-scheme: dark; --bg: #0d1117; --panel: #151b23; --panel-soft: #1b2430; --line: #2f3a48; --text: #e6edf3; --muted: #8b949e; --accent: #2f81f7; --accent-2: #33d69f; color: var(--text); background: var(--bg); }
+body { background: var(--bg); color: var(--text); min-height: 100vh; }
+.page-shell-header { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line); background: #10161f; }
+.brand { font-weight: 700; font-size: 14px; }
+.header-center-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.header-tab { color: var(--muted); text-decoration: none; padding: 7px 12px; border: 1px solid transparent; border-radius: 6px; font-size: 13px; }
+.header-tab.active, .header-tab:hover { color: var(--text); border-color: var(--line); background: var(--panel-soft); }
+.eyebrow, .intro, .note, .label, #message, #market-message, .foot { color: var(--muted); }
+.panel { background: var(--panel); border-color: var(--line); }
+.control + .control, .selection, .stats { border-color: var(--line); }
+.active .dot { background: var(--accent-2); box-shadow: 0 0 0 3px #33d69f18; }
+button[role="switch"] { background: var(--accent); color: #fff; }
+button[role="switch"][aria-checked="true"] { background: #172233; color: #96bfff; border-color: #355078; }
+input { color: var(--text); background: #0f1520; border-color: var(--line); }
+.signal-options input { accent-color: var(--accent-2); }
+#apply-selection, .filter-actions button { color: #b8d3fc; background: #172233; border-color: #355078; }
+.signal-filter summary { color: #b8d3fc; background: #0f1520; border-color: var(--line); }
+.filter-menu { color: var(--text); background: var(--panel); border-color: var(--line); box-shadow: 0 5px 20px #0008; }
+th { color: var(--muted); background: #111821; border-color: var(--line); }
+td { border-color: #222d3b; }
+tbody tr:hover { background: var(--panel-soft); }
+.tag { color: #63ddb2; background: #19392e; }
+.tag.sell { color: #f3b578; background: #3b2c20; }
+.change.up { color: #ff6b6b; } .change.down { color: #33d69f; }
+#empty { color: var(--muted); }
+#error { color: #ffb09b; background: #33221f; border-color: #794538; }
+#access-note { color: #96bfff; font-size: 12px; margin: 5px 0; }
+@media(max-width: 640px) { .page-shell-header { flex-wrap: wrap; padding: 7px 10px; gap: 6px; } .header-tab { font-size: 12px; padding: 4px 7px; } }
+  </style>
+  <style>
+    .pool-section { padding: 6px 10px; border-top: 1px solid var(--line); font-size: 12px; }
+    .pool-top, .pool-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+    .pool-top label { display: inline-flex; align-items: center; gap: 4px; }
+    .pool-top input { width: auto; margin: 0; accent-color: var(--accent); }
+    .pool-editor { margin-top: 5px; }
+    .pool-editor summary { cursor: pointer; color: #b8d3fc; }
+    #pool-text { display: block; width: 100%; min-height: 68px; max-height: 220px; resize: vertical; margin: 5px 0;
+      padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: #0f1520; color: var(--text); font: 12px/1.5 monospace; }
+    .pool-actions button { padding: 3px 10px; border: 1px solid #355078; border-radius: 4px; background: #172233; color: #b8d3fc; font-size: 12px; }
+    #pool-feedback, #pool-counts { margin-top: 4px; line-height: 18px; overflow-wrap: anywhere; }
+    #pool-feedback[data-error="true"] { color: #ff9d87; }
+    #pool-preview-list { max-height: 112px; overflow: auto; margin-top: 3px; color: var(--muted); line-height: 18px; }
+    .pool-stock { display: inline-block; margin-right: 12px; }
+    .pool-inactive { margin-left: 5px; color: var(--muted); font-size: 10px; font-weight: normal; }
+  </style>
+</head>
+<body>
+<header class="page-shell-header"><div class="brand">量化研究工作台</div><nav class="header-center-tabs" aria-label="页面导航"><a class="header-tab" href="../量化因子/index.html">量化因子</a><a class="header-tab" href="../量化因子有效性检验/dashboard.html">因子检验</a><a class="header-tab active" href="./index.html" aria-current="page">盘中信号</a></nav></header>
+<main>
+  <div class="top"><div><div class="eyebrow">INTRADAY SIGNALS</div><h1>盘中信号</h1><div class="intro">开启计算，观察今天首次出现信号的股票。</div></div><div class="note" id="day">—</div></div>
+  <div id="error" role="alert"></div>
+  <div id="access-note" hidden>只读访问 · 实时行情与信号正常刷新，可在列表中筛选；采集和计算由服务器本机控制。</div>
+  <section class="panel">
+    <div class="control"><div><div class="status" id="market-status"><span class="dot"></span><span id="market-status-text">行情采集 · 连接中</span></div><p id="market-message" aria-live="polite">先开启行情采集，再开启信号计算。</p></div><button id="market-toggle" type="button" role="switch" aria-checked="false" aria-label="行情采集" disabled>开启行情采集</button></div>
+    <div class="control"><div><div class="status" id="status"><span class="dot"></span><span id="status-text">连接中</span></div><p id="message" aria-live="polite">正在连接计算服务…</p></div><button id="toggle" type="button" role="switch" aria-checked="false" aria-label="盘中计算实时信号" disabled>开启计算</button></div>
+    <div class="selection"><div><strong style="font-size:12px">检测信号</strong> <span class="label">勾选后点击应用；原有记录保留</span></div><div id="signal-options" class="signal-options"></div><button id="apply-selection" type="button" disabled>应用选择</button> <span class="label" id="selection-status" aria-live="polite">正在读取配置</span></div>
+    <div class="pool-section">
+      <div class="pool-top"><strong>计算股票范围</strong>
+        <label><input type="radio" name="pool-mode" id="pool-all" value="all" checked disabled>全市场</label>
+        <label><input type="radio" name="pool-mode" id="pool-custom" value="custom" disabled>自定义股票池</label>
+        <span class="label" id="pool-status" aria-live="polite">正在读取范围</span>
+      </div>
+      <details class="pool-editor" id="pool-editor" hidden>
+        <summary>编辑股票代码与预览</summary>
+        <label class="label" for="pool-text">支持空格、逗号、分号或换行；示例：000001, 600519, 300750.SZ</label>
+        <textarea id="pool-text" spellcheck="false" maxlength="200000" placeholder="输入股票代码，自动去重并确认名称" disabled></textarea>
+        <div id="pool-preview-list" aria-label="股票代码预览"></div>
+      </details>
+      <div class="pool-actions" style="margin-top:5px">
+        <button type="button" id="pool-check" disabled>检查并预览</button>
+        <button type="button" id="pool-apply" disabled>应用股票池</button>
+        <button type="button" id="pool-reset" disabled>恢复已应用范围</button>
+        <span class="label">仅限制信号计算；采集范围、已出现的信号和日志保留</span>
+      </div>
+      <div class="label" id="pool-feedback" role="status" aria-live="polite"></div>
+      <div class="label" id="pool-counts">尚未检查股票池行情</div>
+    </div>
+    <div class="stats">
+      <div><div class="label">今日出现股票</div><div class="value" id="count">0</div></div>
+      <div><div class="label">已完成计算</div><div class="value" id="rounds">0 <small>轮</small></div></div>
+      <div title="最近一轮计算完成时间，仅在结果保存成功后更新；没有新增信号也会更新"><div class="label">最近信号输出时间（计算完成）</div><div class="value small" id="last-calc">—</div></div>
+      <div><div title="计算引擎的实际用时，不包含轮间等待、暂停和保存时间；按从旧到新排列"><div class="label">最近 3 轮计算耗时（旧 → 新）</div><div class="value small" id="calc-durations">等待完成首轮</div></div><div class="label" title="相邻两轮成功输出时间之差，包含轮间等待及暂停时间；按从旧到新排列">输出间隔：<span id="output-intervals">等待完成两轮</span></div></div>
+      <div title="当前信号列表内最新的行情时间，随行情刷新；个股行情时间可悬停涨跌幅查看"><div class="label">列表最新行情时间</div><div class="value small" id="last-quote">—</div><div class="label">上轮计算用：<span id="calc-quote">—</span></div></div>
+    </div>
+  </section>
+  <section class="panel records-panel">
+    <div class="list-head">
+      <div class="day-picker" id="day-picker"><h2 id="records-title">今日信号记录</h2><span class="label">查看日期</span><button id="day-picker-toggle" class="day-picker-toggle" type="button" aria-haspopup="dialog" aria-expanded="false">选择日期</button><div id="day-calendar" class="day-calendar" role="dialog" aria-label="选择有信号的日期" hidden><div class="calendar-head"><button id="calendar-prev" class="calendar-nav" type="button" aria-label="上个月">‹</button><strong id="calendar-month"></strong><button id="calendar-next" class="calendar-nav" type="button" aria-label="下个月">›</button></div><div class="calendar-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div><div id="calendar-grid" class="calendar-grid"></div><div class="calendar-hint">绿色日期表示当天有信号；灰色日期不可选。</div></div><span id="history-badge" class="history-badge" hidden>历史记录</span></div>
+      <div class="list-filters"><span class="label" id="filter-count" aria-live="polite"></span>
+      <details class="signal-filter" id="search">
+        <summary id="filter-summary">信号筛选：全部信号</summary>
+        <div class="filter-menu">
+        <div class="filter-actions"><button type="button" id="filter-all">全选</button><button type="button" id="filter-none">清空</button><span class="label">多选时匹配任意一项；仅筛选列表，不改变检测和记录。</span></div>
+        <div id="filter-options" class="signal-options" role="group" aria-label="筛选已出现的信号"></div>
+        </div>
+      </details>
+      </div>
+    </div>
+    <div class="table-wrap"><table><thead><tr><th>股票代码</th><th>股票名称</th><th title="最新行情价格相对昨收的涨跌幅；悬停数值查看行情时间">实时涨跌幅</th><th>出现过的信号</th><th>最近新增信号</th><th>首次出现</th><th>首次信号价格</th></tr></thead><tbody id="stocks"></tbody></table></div>
+    <div id="empty">开启计算后，命中信号的股票将显示在这里。</div>
+  </section>
+  <div class="foot"><span>每只股票每天一行，新增另一种信号时合并标签并移到前面；重复命中不重排。</span><span id="connection">正在连接</span></div>
+  <p class="note">先开启行情采集，首次写入成功后可开启信号计算。关闭计算保留采集；关闭采集会同时停止计算。<br>按勾选信号检测，不含洪抄底总分；新股只检测历史充足的项目。记录表示当天曾经命中，不代表当前仍满足。取消勾选和再次启用均保留当天记录。关闭浏览器不会关闭这两个后台任务。</p>
+</main>
+<script>
+(() => {
+  'use strict';
+  const el = id => document.getElementById(id);
+  const stockName = stock => stock.stock_name ?? '';
+  let state = null, busy = false, revision = 0, pollTimer, selectionDirty = false, selectedDay = '';
+  let calendarMonth = '', calendarOpen = false, availableSignalDays = new Set();
+  let poolDirty = false, poolPreview = null;
+  const poolPayload = () => ({mode: el('pool-custom').checked ? 'custom' : 'all', text: el('pool-text').value});
+  const poolLabel = pool => pool?.mode === 'custom' ? `自定义 ${pool.codes.length} 只` : '全市场';
+  function renderPool(data) {
+    const supported = data.stock_pool_supported === true;
+    const saved = data.stock_pool || {mode:'all', codes:[]};
+    if (!poolDirty) {
+      el('pool-all').checked = saved.mode === 'all';
+      el('pool-custom').checked = saved.mode === 'custom';
+      el('pool-text').value = saved.codes.join('\n');
+    }
+    const custom = el('pool-custom').checked;
+    const disabled = busy || data.historical_view === true || data.can_control === false || !supported;
+    for (const id of ['pool-all', 'pool-custom', 'pool-text']) el(id).disabled = disabled;
+    el('pool-editor').hidden = !custom;
+    el('pool-check').disabled = disabled || !custom;
+    el('pool-apply').disabled = disabled || !poolDirty || (custom && !poolPreview?.can_apply);
+    el('pool-reset').disabled = disabled || !poolDirty;
+    el('pool-status').textContent = !supported ? '计算服务需更新后才能设置范围'
+      : data.stock_pool_pending ? `已保存 ${poolLabel(saved)}，下一轮生效；本轮：${poolLabel(data.active_stock_pool)}`
+      : `已应用：${poolLabel(saved)}${poolDirty ? '；编辑尚未应用' : ''}`;
+    const counts = data.pool_counts;
+    el('pool-counts').textContent = counts
+      ? `最近检查：${counts.mode === 'custom' ? '自定义' : '全市场'} ${counts.selected_count} 只 · 可计算 ${counts.calculated_count} 只 · 缺盘前状态 ${counts.missing_state_count ?? '待检查'} · 缺有效行情 ${counts.missing_quote_count ?? '待检查'}`
+      : '尚未检查股票池行情；开启计算后显示实际参与数量';
+    el('pool-counts').title = counts?.checked_at || '';
+  }
+  function clearPoolPreview() {
+    poolPreview = null;
+    el('pool-preview-list').replaceChildren();
+    el('pool-feedback').dataset.error = 'false';
+    el('pool-feedback').textContent = '编辑尚未应用；自定义股票池请先检查代码';
+  }
+  function showPoolPreview(preview) {
+    poolPreview = preview;
+    el('pool-feedback').dataset.error = String(!preview.can_apply);
+    el('pool-feedback').textContent = preview.errors.length ? preview.errors.join('；')
+      : `识别 ${preview.codes.length} 只，去重 ${preview.duplicates} 项${preview.unverified_codes.length ? `；${preview.unverified_codes.length} 只待核验/准备，保留代码但不会伪造数据` : ''}；点击应用后生效`;
+    const fragment = document.createDocumentFragment();
+    for (const stock of preview.stocks) {
+      const span = document.createElement('span'); span.className = 'pool-stock';
+      span.textContent = `${stock.code} ${stock.name || (stock.verified ? '名称暂无' : '待核验')}`;
+      fragment.append(span);
+    }
+    el('pool-preview-list').replaceChildren(fragment);
+  }
+  const filterStorageKey = 'intraday-signal-display-filter-v1';
+  let signalFilter = null, filterSignature = '';
+  try {
+    const saved = JSON.parse(localStorage.getItem(filterStorageKey));
+    if (Array.isArray(saved) && saved.every(key => typeof key === 'string')) signalFilter = new Set(saved);
+  } catch (_) { /* 浏览器禁止本地存储时，仍可使用当前页面筛选。 */ }
+  function saveFilter() {
+    try { localStorage.setItem(filterStorageKey, JSON.stringify(signalFilter === null ? null : [...signalFilter])); } catch (_) {}
+  }
+  function renderFilter(data) {
+    const options = new Map((data.available_signals || []).map(option => [option.key, option.name]));
+    for (const stock of data.stocks || []) for (const signal of stock.signals || []) options.set(signal.key, signal.name);
+    const signature = JSON.stringify([...options]);
+    if (signature !== filterSignature) {
+      filterSignature = signature;
+      const fragment = document.createDocumentFragment();
+      for (const [key, name] of options) {
+        const label = document.createElement('label'), input = document.createElement('input');
+        input.type = 'checkbox'; input.value = key;
+        input.addEventListener('change', () => {
+          if (signalFilter === null) signalFilter = new Set([...el('filter-options').querySelectorAll('input')].map(item => item.value));
+          if (input.checked) signalFilter.add(key); else signalFilter.delete(key);
+          saveFilter(); renderFilter(state); renderRows();
+        });
+        label.append(input, document.createTextNode(name)); fragment.append(label);
+      }
+      el('filter-options').replaceChildren(fragment);
+    }
+    const names = [];
+    for (const input of el('filter-options').querySelectorAll('input')) {
+      input.checked = signalFilter === null || signalFilter.has(input.value);
+      if (input.checked) names.push(options.get(input.value));
+    }
+    el('filter-summary').textContent = signalFilter === null ? '信号筛选：全部信号'
+      : names.length ? `信号筛选：已选 ${names.length} 项` : '信号筛选：未选择信号';
+    el('filter-summary').title = names.join('、');
+  }
+  const labels = {paused:'计算已关闭', waiting:'计算已开启', waiting_selection:'等待选择信号', waiting_session:'等待交易时段', waiting_market:'等待行情', loading:'正在准备', calculating:'正在计算', watching:'计算已开启', stopping:'正在关闭', error:'计算异常', closed:'当日已结束'};
+  function renderSelection(data) {
+    const options = data.available_signals || [];
+    if (!el('signal-options').children.length) {
+      for (const option of options) {
+        const label = document.createElement('label'), input = document.createElement('input');
+        input.type = 'checkbox'; input.value = option.key;
+        input.addEventListener('change', () => { selectionDirty = true; renderSelection(state); });
+        label.append(input, document.createTextNode(option.name)); el('signal-options').append(label);
+      }
+    }
+    for (const input of el('signal-options').querySelectorAll('input')) {
+      if (!selectionDirty) input.checked = (data.selected_signals || []).includes(input.value);
+      input.disabled = busy || data.historical_view === true || data.can_control === false;
+      const ready = data.hong_ready_counts?.[input.value];
+      input.parentElement.title = ready == null ? '' : `历史充足 ${ready} / ${data.prepared_code_count} 只；其余股票仅跳过此项`;
+    }
+    const picked = el('signal-options').querySelectorAll('input:checked').length;
+    el('apply-selection').disabled = busy || data.historical_view === true || data.can_control === false || !selectionDirty || !options.length;
+    const active = (data.active_signals || []).map(key => options.find(option => option.key === key)?.name || key).join('、');
+    el('selection-status').textContent = !options.length ? '选择功能正在加载'
+      : selectionDirty ? `已勾选 ${picked} 项，尚未应用`
+      : data.selection_pending ? `已保存 ${picked} 项，下一轮生效；本轮：${active || '无'}`
+      : `已应用 ${picked} 项${picked ? '' : '，暂停检测，行情采集继续'}`;
+  }
+  function showError(message) { el('error').textContent = message; el('error').style.display = message ? 'block' : 'none'; }
+  function renderRows() {
+    const stocks = state?.stocks || [];
+    const rows = stocks.filter(row =>
+      (signalFilter === null || row.signals.some(signal => signalFilter.has(signal.key))));
+    el('filter-count').textContent = `显示 ${rows.length} / ${stocks.length} 只`;
+    const fragment = document.createDocumentFragment();
+    for (const stock of rows) {
+      const tr = document.createElement('tr');
+      const code = document.createElement('td'); code.className = 'code'; code.textContent = stock.htsc_code; tr.append(code);
+      if (stock.in_stock_pool === false) {
+        const badge = document.createElement('span'); badge.className = 'pool-inactive'; badge.textContent = '未跟踪';
+        badge.title = '已移出当前计算范围，保留当天已出现的信号'; code.append(badge);
+      }
+      const name = document.createElement('td'); name.textContent = stockName(stock) || '—'; tr.append(name);
+      const change = document.createElement('td');
+      const pct = stock.change_pct;
+      const validPct = typeof pct === 'number' && Number.isFinite(pct);
+      const roundedPct = validPct ? Math.round(pct * 100) / 100 : null;
+      change.className = 'change' + (roundedPct > 0 ? ' up' : roundedPct < 0 ? ' down' : '');
+      change.textContent = validPct ? `${roundedPct > 0 ? '+' : ''}${roundedPct.toFixed(2)}%` : '—';
+      change.title = stock.change_quote_at ? `行情时间：${stock.change_quote_at}；相对昨收` : '暂无有效的当天行情或昨收价';
+      tr.append(change);
+      const signals = document.createElement('td'); signals.className = 'signals-cell';
+      for (const signal of stock.signals) { const tag = document.createElement('span'); tag.className = 'tag' + (signal.key === 'sell_factor_1_5_120' ? ' sell' : ''); tag.textContent = signal.name; tag.title = `首次出现：${signal.first_time}${state.selected_signals?.includes(signal.key) ? '' : '；当前未检测，保留历史记录'}`; signals.append(tag); }
+      tr.append(signals);
+      const updated = document.createElement('td'); updated.textContent = (stock.last_signal_time || stock.first_time).slice(11); tr.append(updated);
+      const time = document.createElement('td'); time.textContent = stock.first_time.slice(11); tr.append(time);
+      const price = document.createElement('td'); price.textContent = stock.first_price == null ? '—' : Number(stock.first_price).toFixed(2); tr.append(price);
+      fragment.append(tr);
+    }
+    el('stocks').replaceChildren(fragment);
+    el('empty').style.display = rows.length ? 'none' : 'block';
+    el('empty').textContent = signalFilter?.size === 0 ? '尚未选择展示信号，请展开“信号筛选”勾选或全选。'
+      : signalFilter !== null ? '没有符合当前筛选条件的股票。'
+      : state?.enabled ? '正在观察，今日尚未出现信号。' : '开启计算后，命中信号的股票将显示在这里。';
+  }
+  function renderDayPicker(data) {
+    const days = Array.isArray(data.available_signal_days) ? data.available_signal_days : [];
+    availableSignalDays = new Set(days);
+    if (!calendarMonth || !/^\d{4}-\d{2}$/.test(calendarMonth)) calendarMonth = data.trading_day.slice(0, 7);
+    const [year, month] = calendarMonth.split('-').map(Number);
+    const first = new Date(year, month - 1, 1);
+    const lastDay = new Date(year, month, 0).getDate();
+    el('calendar-month').textContent = `${year} 年 ${month} 月`;
+    const grid = el('calendar-grid');
+    const fragment = document.createDocumentFragment();
+    for (let i = 0; i < first.getDay(); i++) fragment.append(document.createElement('span'));
+    for (let day = 1; day <= lastDay; day++) {
+      const key = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const button = document.createElement('button');
+      button.type = 'button'; button.className = 'calendar-day'; button.textContent = String(day);
+      button.setAttribute('aria-label', key);
+      if (availableSignalDays.has(key)) {
+        button.classList.add('available');
+        if (key === data.trading_day) button.classList.add('selected');
+        if (key === data.current_trading_day) button.classList.add('today');
+        button.addEventListener('click', () => selectDay(key));
+      } else {
+        button.disabled = true; button.setAttribute('aria-disabled', 'true');
+      }
+      fragment.append(button);
+    }
+    grid.replaceChildren(fragment);
+    const monthKey = value => value ? value.slice(0, 7) : '';
+    const monthDays = days.map(monthKey).filter(Boolean).sort();
+    el('calendar-prev').disabled = !monthDays.length || calendarMonth <= monthDays[0];
+    el('calendar-next').disabled = !monthDays.length || calendarMonth >= monthDays[monthDays.length - 1];
+    const toggle = el('day-picker-toggle');
+    toggle.disabled = busy || !days.length;
+    toggle.textContent = data.historical_view ? data.trading_day : `${data.trading_day}（今天）`;
+    toggle.setAttribute('aria-expanded', String(calendarOpen));
+    el('day-calendar').hidden = !calendarOpen;
+    el('records-title').textContent = data.historical_view ? `${data.trading_day} 信号记录` : '今日信号记录';
+    el('history-badge').hidden = !data.historical_view;
+  }
+  function selectDay(day) {
+    if (!availableSignalDays.has(day) || busy) return;
+    selectedDay = day; calendarMonth = day.slice(0, 7); calendarOpen = false; revision++;
+    el('day-calendar').hidden = true; el('day-picker-toggle').setAttribute('aria-expanded', 'false');
+    api(`/api/status?day=${encodeURIComponent(day)}`).then(data => { render(data); showError(''); })
+      .catch(error => showError(error.message));
+  }
+  function render(data) {
+    state = data;
+    selectedDay = data.trading_day;
+    renderDayPicker(data);
+    renderSelection(data);
+    renderPool(data);
+    renderFilter(data);
+    el('access-note').hidden = data.can_control !== false;
+    el('day').textContent = data.trading_day;
+    el('status-text').textContent = labels[data.status] || data.status;
+    el('status').className = 'status' + (data.enabled ? ' active' : data.status === 'error' ? ' error' : '');
+    el('message').textContent = data.message + (data.missing_state_count ? `（${data.missing_state_count} 只股票缺少盘前状态）` : '');
+    el('toggle').setAttribute('aria-checked', String(data.enabled));
+    el('toggle').textContent = data.status === 'stopping' ? '正在关闭…' : data.enabled ? '关闭计算' : '开启计算';
+    const supportsMarket = data.market_collection_managed === true;
+    const readOnly = data.historical_view === true;
+    el('toggle').disabled = busy || readOnly || data.can_control === false || data.status === 'stopping' || (!data.enabled && !data.market_ready);
+    el('toggle').title = !data.enabled && !data.market_ready ? '请先开启行情采集并等待首次写入成功' : '';
+    const marketLabels = {paused:'行情采集已关闭', starting:'行情采集启动中', running:'行情采集中', stopping:'行情采集关闭中', error:'行情采集异常', closed:'当日采集已结束'};
+    el('market-status-text').textContent = marketLabels[data.market_status] || '行情服务需更新';
+    el('market-message').textContent = supportsMarket ? data.market_message : '请重启盘中信号网页服务以加载双开关功能。';
+    el('market-status').className = 'status' + (data.market_enabled ? ' active' : data.market_status === 'error' ? ' error' : '');
+    el('market-toggle').setAttribute('aria-checked', String(Boolean(data.market_enabled)));
+    el('market-toggle').textContent = data.market_status === 'stopping' ? '正在关闭…' : data.market_enabled ? '关闭行情采集' : '开启行情采集';
+    el('market-toggle').disabled = busy || readOnly || data.can_control === false || !supportsMarket || data.market_status === 'stopping';
+    el('count').textContent = data.count;
+    el('rounds').textContent = `${data.round_count} 轮`;
+    el('last-calc').textContent = data.last_calculated_at?.slice(11) || '尚未完成首轮';
+    el('last-calc').title = data.last_calculated_at || '本次服务启动后尚未完成一轮计算';
+    const intervals = data.recent_output_intervals_seconds;
+    const durations = data.recent_calculation_seconds;
+    el('calc-durations').textContent = Array.isArray(durations)
+      ? (durations.length ? durations.slice(-3).map(seconds => `${seconds.toFixed(1)} 秒`).join(' / ') : '等待完成首轮')
+      : '耗时统计加载中';
+    el('output-intervals').textContent = Array.isArray(intervals)
+      ? (intervals.length ? intervals.slice(-3).map(seconds => `${seconds} 秒`).join(' / ') : '等待完成两轮')
+      : '统计功能加载中';
+    // 列表报价独立于耗时的信号计算更新，不能用上一轮输入行情冒充最新行情。
+    const latestQuote = (data.stocks || []).reduce((latest, stock) =>
+      stock.change_quote_at > latest ? stock.change_quote_at : latest, '');
+    el('last-quote').textContent = latestQuote.slice(11) || '暂无列表行情';
+    el('last-quote').title = latestQuote ? `列表内最新行情：${latestQuote}；各股时间见涨跌幅提示` : '尚无带有效行情的信号股票';
+    el('calc-quote').textContent = data.last_quote_at?.slice(11) || '—';
+    el('calc-quote').title = data.last_quote_at ? `上一轮已完成计算使用的行情：${data.last_quote_at}` : '尚未完成首轮计算';
+    el('connection').textContent = readOnly ? '历史记录 · 只读' : '服务已连接 · 每 2 秒检查';
+    renderRows();
+  }
+  async function api(path, method = 'GET', payload) {
+    if (location.protocol === 'file:') throw new Error('请运行“实盘环境/启动盘中信号页面.bat”，通过主站 /盘中信号/index.html 打开页面。');
+    const response = await fetch(path.replace(/^\/api(?=\/)/, '/api/intraday-signals'), {method, cache:'no-store', signal:AbortSignal.timeout(10000),
+      ...(payload === undefined ? {} : {headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})});
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '请求失败');
+    return data;
+  }
+  async function poll() {
+    if (busy) { pollTimer = setTimeout(poll, 2000); return; }
+    const version = revision;
+    const query = selectedDay ? `?day=${encodeURIComponent(selectedDay)}` : '';
+    try { const data = await api(`/api/status${query}`); if (version === revision && !busy) { render(data); showError(''); } }
+    catch (error) { if (version === revision && !busy) { showError(`连接失败：${error.message}`); el('connection').textContent = '服务未连接'; el('toggle').disabled = true; el('market-toggle').disabled = true; el('apply-selection').disabled = true; for (const id of ['pool-check','pool-apply','pool-reset','pool-all','pool-custom','pool-text']) el(id).disabled = true; } }
+    finally { pollTimer = setTimeout(poll, 2000); }
+  }
+  el('day-picker-toggle').addEventListener('click', () => {
+    if (busy || !availableSignalDays.size) return;
+    calendarOpen = !calendarOpen; renderDayPicker(state);
+  });
+  el('calendar-prev').addEventListener('click', () => {
+    if (el('calendar-prev').disabled) return;
+    const [year, month] = calendarMonth.split('-').map(Number);
+    const date = new Date(year, month - 2, 1); calendarMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    renderDayPicker(state);
+  });
+  el('calendar-next').addEventListener('click', () => {
+    if (el('calendar-next').disabled) return;
+    const [year, month] = calendarMonth.split('-').map(Number);
+    const date = new Date(year, month, 1); calendarMonth = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+    renderDayPicker(state);
+  });
+  async function control(path) {
+    if (busy || !state || state.can_control === false) return;
+    busy = true; revision++; el('toggle').disabled = true; el('market-toggle').disabled = true;
+    renderSelection(state);
+    renderPool(state);
+    try { const data = await api(path, 'POST'); busy = false; render(data); showError(''); }
+    catch (error) { busy = false; render(state); showError(error.message); }
+  }
+  el('toggle').addEventListener('click', () => control(state.enabled ? '/api/stop' : '/api/start'));
+  el('market-toggle').addEventListener('click', () => control(state.market_enabled ? '/api/market/stop' : '/api/market/start'));
+  el('apply-selection').addEventListener('click', async () => {
+    if (busy || !state || state.can_control === false || !selectionDirty) return;
+    const signals = [...el('signal-options').querySelectorAll('input:checked')].map(input => input.value);
+    busy = true; revision++; render(state);
+    try { const data = await api('/api/signals/selection', 'POST', {signals}); selectionDirty = false; busy = false; render(data); showError(''); }
+    catch (error) { busy = false; render(state); showError(error.message); }
+  });
+  for (const id of ['pool-all', 'pool-custom']) el(id).addEventListener('change', () => {
+    poolDirty = true; clearPoolPreview();
+    if (el('pool-custom').checked) el('pool-editor').open = true;
+    renderPool(state);
+  });
+  el('pool-text').addEventListener('input', () => { poolDirty = true; clearPoolPreview(); renderPool(state); });
+  el('pool-reset').addEventListener('click', () => {
+    poolDirty = false; clearPoolPreview(); el('pool-feedback').textContent = ''; renderPool(state);
+  });
+  el('pool-check').addEventListener('click', async () => {
+    if (busy || !state || state.can_control === false) return;
+    const payload = poolPayload(); busy = true; revision++; render(state);
+    try { const preview = await api('/api/stocks/preview', 'POST', payload); showPoolPreview(preview); showError(''); }
+    catch (error) { poolPreview = null; el('pool-feedback').dataset.error = 'true'; el('pool-feedback').textContent = error.message; }
+    finally { busy = false; render(state); }
+  });
+  el('pool-apply').addEventListener('click', async () => {
+    if (busy || !state || state.can_control === false || !poolDirty) return;
+    const payload = poolPayload(); busy = true; revision++; render(state);
+    try {
+      const data = await api('/api/stocks/selection', 'POST', payload);
+      poolDirty = false; poolPreview = null; busy = false;
+      el('pool-feedback').dataset.error = 'false';
+      el('pool-feedback').textContent = '范围已保存；原有信号记录继续保留';
+      render(data); showError('');
+    } catch (error) { busy = false; render(state); el('pool-feedback').dataset.error = 'true'; el('pool-feedback').textContent = error.message; }
+  });
+  document.addEventListener('click', event => {
+    if (!el('search').contains(event.target)) el('search').open = false;
+    if (!el('day-picker').contains(event.target) && calendarOpen) { calendarOpen = false; if (state) renderDayPicker(state); }
+  });
+  el('search').addEventListener('keydown', event => {
+    if (event.key === 'Escape') { el('search').open = false; el('filter-summary').focus(); }
+  });
+  el('filter-all').addEventListener('click', () => { signalFilter = null; saveFilter(); if (state) renderFilter(state); renderRows(); });
+  el('filter-none').addEventListener('click', () => { signalFilter = new Set(); saveFilter(); if (state) renderFilter(state); renderRows(); });
+  window.addEventListener('pagehide', () => clearTimeout(pollTimer));
+  poll();
+})();
+</script>
+
+<!-- 与知识图谱页同款悬浮球；导航为因子检验页同款蓝色主题，不占据列表宽度。 -->
+<div id="edge-float-cluster" class="edge-float-cluster" data-dock="right">
+  <div id="edge-float-hud" class="edge-float-hud" role="button" tabindex="0"
+       aria-label="页面导航：可拖动，点击或悬停展开" aria-haspopup="menu" aria-expanded="false" aria-controls="edge-float-menu">
+    <canvas id="edge-float-mangekyo-canvas" class="edge-float-mangekyo-canvas" width="600" height="600" aria-hidden="true"></canvas>
+  </div>
+</div>
+<div id="edge-float-menu" class="edge-float-menu" role="menu" aria-label="页面切换" aria-hidden="true"></div>
+
+<script>
+// 从现有 shared/edge_float_* 复制到本页面，导航按当前主站地址解析。
+window.PAGE_VIEW = "intraday-signals";
+/**
+ * Edge floating HUD page navigation.
+ */
+(function (global) {
+    const PAGES = [
+        { id: "intraday-signals", file: "../%E7%9B%98%E4%B8%AD%E4%BF%A1%E5%8F%B7/index.html", label: "盘中信号" },
+        { id: "chart", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90/index.html", label: "\u91cf\u5316\u56e0\u5b50" },
+        { id: "factor-validation", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90%E6%9C%89%E6%95%88%E6%80%A7%E6%A3%80%E9%AA%8C/dashboard.html", label: "\u91cf\u5316\u56e0\u5b50\u6709\u6548\u6027\u68c0\u9a8c" },
+        { id: "results", file: "../%E7%BB%93%E6%9E%9C%E5%B1%95%E7%A4%BA/index.html", label: "\u6210\u679c\u5c55\u793a" },
+        { id: "portfolio", file: "../%E7%BB%84%E5%90%88%E7%BB%93%E6%9E%9C/index.html", label: "\u7ec4\u5408\u7ed3\u679c" },
+        { id: "live", file: "../%E5%AE%9E%E7%9B%98%E9%9D%A2/index.html", label: "\u5b9e\u76d8\u9762" },
+        { id: "multi-dimensional-analysis", file: "../%E5%A4%9A%E7%BB%B4%E5%BA%A6%E5%88%86%E6%9E%90/index.html", label: "\u591a\u7ef4\u5ea6\u5206\u6790" },
+        { id: "model-validity", file: "../%E6%A8%A1%E5%9E%8B%E6%9C%89%E6%95%88%E6%80%A7/index.html", label: "\u4e2a\u80a1\u98ce\u683c\u6a21\u578b\u6709\u6548\u6027" },
+        { id: "sector-rotation", file: "../%E6%9D%BF%E5%9D%97%E8%BD%AE%E5%8A%A8/index.html", label: "\u677f\u5757\u8f6e\u52a8" },
+        { id: "market-research", file: "../%E5%B8%82%E5%9C%BA%E7%A0%94%E7%A9%B6/index.html", label: "\u5e02\u573a\u7814\u7a76" },
+        { id: "knowledge-graph", file: "../%E7%9F%A5%E8%AF%86%E5%9B%BE%E8%B0%B1/index.html", label: "\u77e5\u8bc6\u56fe\u8c31" },
+    ];
+
+    const PARAM_KEYS = ["api", "api_base", "code"];
+
+    function navigateToPage(filename) {
+        const name = String(filename || "").trim();
+        if (!name) {
+            return;
+        }
+        const cluster = global.document && global.document.getElementById
+            ? global.document.getElementById("edge-float-cluster")
+            : null;
+        if (global.EdgeFloatHud && typeof global.EdgeFloatHud.persistHudPosition === "function") {
+            global.EdgeFloatHud.persistHudPosition(cluster);
+        }
+        try {
+            const cur = new URL(global.location.href);
+            const next = new URL(name, cur.href);
+            for (const key of PARAM_KEYS) {
+                const v = cur.searchParams.get(key);
+                if (v && !next.searchParams.get(key)) {
+                    next.searchParams.set(key, v);
+                }
+            }
+            global.location.href = next.href;
+            return;
+        } catch (_) {
+            /* file:// fallback */
+        }
+        const href = global.location.href.split("#")[0].split("?")[0];
+        const slash = Math.max(href.lastIndexOf("/"), href.lastIndexOf("\\"));
+        const base = slash >= 0 ? href.slice(0, slash + 1) : href;
+        const q = global.location.search || "";
+        const hash = global.location.hash || "";
+        global.location.href = `${base}${name}${q}${hash}`;
+    }
+
+    function onMenuButtonActivate(event, file, navigateFn, onAfterNavigate) {
+        event.preventDefault();
+        event.stopPropagation();
+        const go = typeof navigateFn === "function" ? navigateFn : navigateToPage;
+        go(file);
+        if (typeof onAfterNavigate === "function") {
+            onAfterNavigate();
+        }
+    }
+
+    function renderMenu(menuEl, currentPageId, navigateFn, onAfterNavigate) {
+        if (!menuEl) {
+            return;
+        }
+        const current = String(currentPageId || "").trim();
+        const go = typeof navigateFn === "function" ? navigateFn : navigateToPage;
+        menuEl.replaceChildren();
+        for (const page of PAGES) {
+            if (page.id === current) {
+                continue;
+            }
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "edge-float-menu-btn field btn";
+            btn.setAttribute("role", "menuitem");
+            btn.textContent = page.label;
+            const file = page.file;
+            btn.addEventListener("click", (event) => onMenuButtonActivate(event, file, go, onAfterNavigate));
+            btn.addEventListener("pointerdown", (event) => {
+                if (event.button === 0) {
+                    event.stopPropagation();
+                }
+            });
+            menuEl.appendChild(btn);
+        }
+    }
+
+    /** @deprecated Use renderMenu. */
+    function bindMenuNavigate(menuEl, navigateFn, onAfterNavigate) {
+        if (!menuEl) {
+            return;
+        }
+        renderMenu(menuEl, "", navigateFn, onAfterNavigate);
+    }
+
+    global.edgeFloatNavigateToPage = navigateToPage;
+    global.EdgeFloatNav = {
+        PAGES,
+        navigateToPage,
+        renderMenu,
+        bindMenuNavigate,
+    };
+})(window);
+
+/**
+ * 万花筒写轮眼 Canvas（绘制逻辑与 deepseek_html_20260522_fe576f.html 内脚本一致）。
+ * 画布逻辑分辨率 600x600，由 CSS 缩放入 .edge-float-hud（外层 52px 不变）。
+ */
+(function () {
+    "use strict";
+    // ----- 获取画布元素 -----
+    const canvas = document.getElementById("edge-float-mangekyo-canvas");
+    if (!canvas) {
+        return;
+    }
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+        return;
+    }
+
+    // 定义尺寸 (固定600x600 高清绘制)
+        const SIZE = 600;
+        canvas.width = SIZE;
+        canvas.height = SIZE;
+        let centerX = SIZE / 2;
+        let centerY = SIZE / 2;
+        let radius = SIZE * 0.46;   // 主半径范围 ≈ 276px
+        
+        // 动态变量
+        let animationId = null;
+        let startTime = null;
+        let globalRotation = 0;      // 整体旋转弧度
+        
+        // 动画参数（旋转速度 rad/ms）
+        let speed = 0.0044;          // 旋转速度 (rad/ms)，较初版再快一倍
+        let pulseFactor = 0;          // 脉动系数用于瞳孔和额外特效
+
+        // 系统「减少动态效果」时放慢转速，仍保持转动（避免被误认为卡死）
+        try {
+            const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+            if (reduceMotion) {
+                speed *= 0.22;
+            }
+        } catch (_) {
+            /* ignore */
+        }
+
+        /** 悬停浮标时转速 ×7（相对当前基准，含减少动态效果后的基准） */
+        const baseSpeed = speed;
+        const hud = document.getElementById("edge-float-hud");
+        if (hud) {
+            hud.addEventListener("mouseenter", () => {
+                speed = baseSpeed * 7;
+            });
+            hud.addEventListener("mouseleave", () => {
+                speed = baseSpeed;
+            });
+        }
+
+        // 辅助函数：将角度转弧度 (便于调试)
+        function degToRad(deg) {
+            return (deg * Math.PI) / 180;
+        }
+        
+        // ---------- 绘制万花筒写轮眼核心图案 ----------
+        // 由于需要极致的万花筒视觉，利用分层对称 + 独特刃纹 + 六芒星咒印风格
+        
+        // 1. 绘制背景：猩红到暗黑的邪瞳基底
+        function drawBackground() {
+            const grad = ctx.createRadialGradient(centerX, centerY, 10, centerX, centerY, radius + 20);
+            grad.addColorStop(0, '#8b0000');      // 深红中心
+            grad.addColorStop(0.4, '#5e0000');
+            grad.addColorStop(0.7, '#2f0000');
+            grad.addColorStop(1, '#0a0000');
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, SIZE, SIZE);
+            
+            // 增加暗色网格血丝感 (径向细线)
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.beginPath();
+            for (let i = 0; i < 36; i++) {
+                const angle = (i / 36) * Math.PI * 2;
+                const x1 = centerX + Math.cos(angle) * 20;
+                const y1 = centerY + Math.sin(angle) * 20;
+                const x2 = centerX + Math.cos(angle) * (radius + 15);
+                const y2 = centerY + Math.sin(angle) * (radius + 15);
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.strokeStyle = `rgba(100, 20, 10, ${0.08 + Math.sin(angle * 3) * 0.04})`;
+                ctx.lineWidth = 1.2;
+                ctx.stroke();
+            }
+            ctx.restore();
+        }
+        
+        // 2. 绘制外圈结界纹路 (复杂几何圆环 + 勾玉残影)
+        function drawOuterRings() {
+            ctx.save();
+            ctx.shadowBlur = 0;
+            for (let i = 0; i < 3; i++) {
+                const ringRad = radius - i * 14;
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, ringRad, 0, Math.PI * 2);
+                ctx.strokeStyle = `rgba(220, 60, 30, ${0.5 - i * 0.1})`;
+                ctx.lineWidth = 2.2 - i * 0.4;
+                ctx.stroke();
+            }
+            // 外圈符文: 环形虚线 & 火焰纹
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, radius - 8, 0, Math.PI * 2);
+            ctx.strokeStyle = '#ff4444';
+            ctx.setLineDash([6, 12]);
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.setLineDash([]); // 恢复实线
+            
+            // 咒印外圈小三角阵列
+            const outerRunes = 24;
+            for (let i = 0; i < outerRunes; i++) {
+                const angle = (i / outerRunes) * Math.PI * 2 + globalRotation * 0.3;
+                const x = centerX + Math.cos(angle) * (radius - 10);
+                const y = centerY + Math.sin(angle) * (radius - 10);
+                ctx.beginPath();
+                ctx.moveTo(x + Math.cos(angle + 1.2) * 5, y + Math.sin(angle + 1.2) * 5);
+                ctx.lineTo(x + Math.cos(angle - 1.2) * 5, y + Math.sin(angle - 1.2) * 5);
+                ctx.lineTo(x + Math.cos(angle) * 10, y + Math.sin(angle) * 10);
+                ctx.fillStyle = `rgba(180, 30, 20, 0.7)`;
+                ctx.fill();
+            }
+        }
+        
+        // 3. 绘制万花筒核心刀刃 (六刃绝阵) —— 炫酷的万花筒纹样
+        function drawBlades(rotationOffset) {
+            const bladeCount = 6;       // 六刃象征六道之力
+            const baseRadius = radius * 0.58; // 刃基部半径约160px
+            const tipRadius = radius * 0.92;  // 刃尖伸展半径 250px左右
+            
+            for (let i = 0; i < bladeCount; i++) {
+                const angleStep = (Math.PI * 2 / bladeCount);
+                let bladeAngle = i * angleStep + rotationOffset;
+                
+                ctx.save();
+                ctx.translate(centerX, centerY);
+                ctx.rotate(bladeAngle);
+                ctx.beginPath();
+                
+                // 动态曲线构造邪魅刀刃 (手里剑风 + 万花筒扭曲感)
+                // 采用贝塞尔曲线塑造锋利且带有勾玉弧度的刃
+                const r1 = baseRadius + 6 * Math.sin(Date.now() * 0.003 + i); // 微小颤动
+                const r2 = tipRadius - 8;
+                // 控制点偏移制造弯刀效果
+                const cp1x = r1 + 38;
+                const cp1y = -12;
+                const cp2x = r2 - 20;
+                const cp2y = -24;
+                const endX = r2;
+                const endY = 0;
+                
+                // 上边缘曲线
+                ctx.moveTo(r1, 0);
+                ctx.quadraticCurveTo(cp1x, cp1y, cp2x, cp2y);
+                ctx.lineTo(endX, endY);
+                // 下边缘曲线 (对称, 更诡异)
+                ctx.quadraticCurveTo(r2 - 18, 22, r1 + 8, 0);
+                ctx.closePath();
+                
+                // 填充暗黑血色 + 立体感
+                const gradBlade = ctx.createLinearGradient(r1, -8, r2, 0);
+                gradBlade.addColorStop(0, '#1a0000');
+                gradBlade.addColorStop(0.7, '#2a0505');
+                gradBlade.addColorStop(1, '#4a0808');
+                ctx.fillStyle = gradBlade;
+                ctx.fill();
+                ctx.shadowBlur = 8;
+                ctx.shadowColor = '#ff3300';
+                ctx.strokeStyle = '#b33b2a';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                
+                // 刃纹咒印: 每个刀刃上增加小型勾玉状点缀
+                ctx.beginPath();
+                ctx.ellipse(r2 - 26, -6, 7, 9, 0.3, 0, Math.PI * 2);
+                ctx.fillStyle = '#aa2222';
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(r2 - 26, 6, 5, 7, -0.2, 0, Math.PI * 2);
+                ctx.fillStyle = '#dd4444';
+                ctx.fill();
+                
+                ctx.restore();
+            }
+        }
+        
+        // 4. 绘制内圈六芒星/六角封印阵 (万花筒特有几何)
+        function drawInnerHexagram(rotation) {
+            const starRadius = radius * 0.42;  // 内六芒星半径
+            const points = [];
+            // 生成12个点 (两个三角形交错)
+            for (let i = 0; i < 6; i++) {
+                const angle1 = i * Math.PI * 2 / 6 + rotation;
+                const x1 = centerX + Math.cos(angle1) * starRadius;
+                const y1 = centerY + Math.sin(angle1) * starRadius;
+                points.push({x: x1, y: y1});
+                
+                const angle2 = (i + 0.5) * Math.PI * 2 / 6 + rotation;
+                const x2 = centerX + Math.cos(angle2) * (starRadius * 0.62);
+                const y2 = centerY + Math.sin(angle2) * (starRadius * 0.62);
+                points.push({x: x2, y: y2});
+            }
+            ctx.save();
+            ctx.shadowBlur = 3;
+            ctx.shadowColor = '#ff6347';
+            ctx.beginPath();
+            for (let i = 0; i < points.length; i++) {
+                if (i === 0) ctx.moveTo(points[i].x, points[i].y);
+                else ctx.lineTo(points[i].x, points[i].y);
+            }
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(70, 10, 10, 0.75)';
+            ctx.fill();
+            ctx.strokeStyle = '#ff3a1a';
+            ctx.lineWidth = 1.6;
+            ctx.stroke();
+            
+            // 添加内圈悬浮咒文圆点
+            for (let i = 0; i < 12; i++) {
+                const rad = (i / 12) * Math.PI * 2 + rotation * 1.3;
+                const rDot = starRadius * 0.75;
+                const xd = centerX + Math.cos(rad) * rDot;
+                const yd = centerY + Math.sin(rad) * rDot;
+                ctx.beginPath();
+                ctx.arc(xd, yd, 2.8 + Math.sin(Date.now() * 0.006 + i) * 1.2, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 80, 40, 0.9)`;
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+        
+        // 5. 绘制三枚强化勾玉 (融入万花筒的古老瞳力)
+        function drawTomoe(rotation) {
+            const tomoeRadius = radius * 0.33;
+            const count = 3;
+            const baseAngle = rotation;
+            for (let i = 0; i < count; i++) {
+                const angle = baseAngle + (i * Math.PI * 2 / count);
+                const x = centerX + Math.cos(angle) * tomoeRadius;
+                const y = centerY + Math.sin(angle) * tomoeRadius;
+                ctx.save();
+                ctx.translate(x, y);
+                ctx.rotate(angle + Math.PI / 2);
+                ctx.beginPath();
+                // 绘制经典写轮眼勾玉形态 (弯曲尾)
+                ctx.ellipse(0, 0, 13, 19, 0, 0, Math.PI * 2);
+                ctx.fillStyle = '#1f0000';
+                ctx.fill();
+                ctx.beginPath();
+                ctx.ellipse(3, -5, 5, 8, 0.5, 0, Math.PI * 2);
+                ctx.fillStyle = '#440000';
+                ctx.fill();
+                // 高光
+                ctx.beginPath();
+                ctx.arc(-3, -4, 2, 0, Math.PI * 2);
+                ctx.fillStyle = '#aa4422';
+                ctx.fill();
+                // 勾玉尾穗
+                ctx.beginPath();
+                ctx.moveTo(9, 0);
+                ctx.quadraticCurveTo(15, -7, 8, -14);
+                ctx.lineTo(3, -6);
+                ctx.fillStyle = '#5a1010';
+                ctx.fill();
+                ctx.restore();
+            }
+        }
+        
+        // 6. 绘制中心瞳孔 (具有万花筒独特漩涡纹 & 脉动效果)
+        function drawPupil(pulse) {
+            // 瞳孔大小随脉动变化 (呼吸感)
+            const basePupil = radius * 0.12;
+            const pupilR = basePupil + (basePupil * 0.2 * pulse);
+            ctx.save();
+            ctx.shadowBlur = 12;
+            ctx.shadowColor = '#ff0000';
+            // 中心黑洞
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, pupilR * 1.1, 0, Math.PI * 2);
+            ctx.fillStyle = '#020000';
+            ctx.fill();
+            // 瞳孔内万花筒螺旋纹
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, pupilR * 0.7, 0, Math.PI * 2);
+            ctx.fillStyle = '#300000';
+            ctx.fill();
+            // 瞳孔放射线
+            for (let r = 0; r < 8; r++) {
+                const radAngle = (r / 8) * Math.PI * 2 + globalRotation * 1.5;
+                const x1 = centerX + Math.cos(radAngle) * 5;
+                const y1 = centerY + Math.sin(radAngle) * 5;
+                const x2 = centerX + Math.cos(radAngle) * (pupilR * 1.4);
+                const y2 = centerY + Math.sin(radAngle) * (pupilR * 1.4);
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.strokeStyle = `rgba(255, 80, 40, ${0.5 + pulse * 0.3})`;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+            // 高光血瞳亮点
+            ctx.beginPath();
+            ctx.arc(centerX - pupilR * 0.3, centerY - pupilR * 0.25, pupilR * 0.23, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(255, 100, 70, 0.9)`;
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(centerX + pupilR * 0.2, centerY + pupilR * 0.15, pupilR * 0.12, 0, Math.PI * 2);
+            ctx.fillStyle = '#ffaa88';
+            ctx.fill();
+            ctx.restore();
+        }
+        
+        // 7. 浮动粒子和红炎效果 (动态灵压)
+        function drawParticleFlares(time) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            for (let i = 0; i < 36; i++) {
+                const angle = (i * 37.2 + time * 0.8) % (Math.PI * 2);
+                const rad = radius * (0.6 + Math.sin(time * 0.002 + i) * 0.12);
+                const x = centerX + Math.cos(angle) * rad;
+                const y = centerY + Math.sin(angle) * rad;
+                const size = 2.2 + Math.sin(time * 0.01 + i) * 1.2;
+                ctx.beginPath();
+                ctx.arc(x, y, size, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 70, 30, ${0.3 + Math.sin(time * 0.005 + i) * 0.2})`;
+                ctx.fill();
+                // 血焰拖尾
+                ctx.beginPath();
+                ctx.arc(x - Math.cos(angle) * 6, y - Math.sin(angle) * 6, size * 0.7, 0, Math.PI * 2);
+                ctx.fillStyle = `rgba(255, 40, 0, 0.5)`;
+                ctx.fill();
+            }
+            // 额外旋转咒印光点
+            for (let i = 0; i < 12; i++) {
+                const ang = (i / 12) * Math.PI * 2 + time * 0.004;
+                const ringRad = radius * 0.85;
+                const x = centerX + Math.cos(ang) * ringRad;
+                const y = centerY + Math.sin(ang) * ringRad;
+                ctx.beginPath();
+                ctx.arc(x, y, 2.5, 0, Math.PI * 2);
+                ctx.fillStyle = `#ff5a2a`;
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+        
+        // 8. 炫光六连星阵 (附加万花筒境界线)
+        function drawExtraMangekyoPattern(rotation) {
+            ctx.save();
+            ctx.shadowBlur = 5;
+            ctx.shadowColor = '#ff4422';
+            const arms = 6;
+            for (let i = 0; i < arms; i++) {
+                const ang = (i / arms) * Math.PI * 2 + rotation;
+                const x1 = centerX + Math.cos(ang) * (radius * 0.52);
+                const y1 = centerY + Math.sin(ang) * (radius * 0.52);
+                const x2 = centerX + Math.cos(ang + 0.25) * (radius * 0.75);
+                const y2 = centerY + Math.sin(ang + 0.25) * (radius * 0.75);
+                const x3 = centerX + Math.cos(ang - 0.25) * (radius * 0.75);
+                const y3 = centerY + Math.sin(ang - 0.25) * (radius * 0.75);
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(x2, y2);
+                ctx.lineTo(x3, y3);
+                ctx.fillStyle = `rgba(100, 20, 15, 0.5)`;
+                ctx.fill();
+                ctx.strokeStyle = '#ee4422';
+                ctx.lineWidth = 1.2;
+                ctx.stroke();
+            }
+            // 结印文字效果
+            ctx.font = `bold ${Math.floor(radius * 0.07)}px "KaiTi", "Noto Sans CJK JP"`;
+            ctx.fillStyle = `rgba(220, 70, 40, 0.55)`;
+            ctx.shadowBlur = 2;
+            ctx.fillText("卍", centerX - 12, centerY - radius * 0.25);
+            ctx.fillText("解", centerX + 10, centerY + radius * 0.28);
+            ctx.restore();
+        }
+        
+        // 主渲染循环 (动态整合)
+        function drawFrame(now) {
+            if (!startTime) startTime = now;
+            const elapsed = now - startTime;
+            
+            // 脉动值 (sin波形 周期大约2.3秒)
+            pulseFactor = (Math.sin(elapsed * 0.0027) + 1) / 2;   // 0-1之间
+            
+            // 清空画布
+            ctx.clearRect(0, 0, SIZE, SIZE);
+            
+            // 1. 邪瞳背景
+            drawBackground();
+            
+            // 2. 外层结界
+            drawOuterRings();
+            
+            // 3. 核心六刃 (万花筒主要纹章)
+            drawBlades(globalRotation);
+            
+            // 4. 六芒星内封印阵 (多旋转层叠加)
+            drawInnerHexagram(globalRotation * 0.9);
+            
+            // 5. 三勾玉瞳力之源 (经典传承)
+            drawTomoe(globalRotation * 0.6);
+            
+            // 6. 复杂万花筒纹路(额外境界)
+            drawExtraMangekyoPattern(globalRotation * 1.2);
+            
+            // 7. 中心瞳孔带脉动
+            drawPupil(pulseFactor);
+            
+            // 8. 动态粒子炎灵效果
+            drawParticleFlares(elapsed);
+            
+            // 最后增加一层高光叠加，腥红薄膜 (赋予深度)
+            ctx.save();
+            ctx.globalCompositeOperation = 'overlay';
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, radius * 0.45, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(180, 30, 10, ${0.08 + Math.sin(elapsed * 0.003) * 0.04})`;
+            ctx.fill();
+            ctx.restore();
+            
+            // 加一圈外发光描边，增强立体感
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, radius + 5, 0, Math.PI * 2);
+            ctx.strokeStyle = `rgba(255, 80, 40, 0.25)`;
+            ctx.lineWidth = 3;
+            ctx.stroke();
+        }
+        
+        // 动画循环（旋转用 speed * dt 累加，便于悬停改 speed 时不跳角）
+        let lastAnimTime = null;
+        function animate(timestamp) {
+            const dt =
+                lastAnimTime == null ? 0 : Math.min(80, Math.max(0, timestamp - lastAnimTime));
+            lastAnimTime = timestamp;
+            globalRotation += speed * dt;
+            drawFrame(timestamp);
+            animationId = requestAnimationFrame(animate);
+        }
+        
+        // 适配窗口尺寸和高清显示(无需拉伸已固定600px，但为了CSS确保圆滑)
+        function handleResize() {
+            // 保持canvas CSS尺寸自适应，但是画质不会失真; 由于已固定宽高600px，无需额外处理。
+            // 只是为了保持中心坐标重新计算 (但中心固定不变)
+            centerX = SIZE / 2;
+            centerY = SIZE / 2;
+            radius = SIZE * 0.46;
+        }
+        
+        window.addEventListener('resize', () => {
+            handleResize();
+        });
+        
+        // 启动动画（始终 requestAnimationFrame；减少动态效果时仅已在上方降低 speed）
+        startTime = null;
+        animationId = requestAnimationFrame(animate);
+        
+        // 清理动画 (页面关闭时)
+        window.addEventListener('beforeunload', () => {
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+            }
+        });
+        
+        handleResize();
+    })();
+/**
+ * 侧边悬浮球拖拽与菜单逻辑。
+ * 依赖 edge_float_nav.js。
+ */
+(function (global) {
+    const EDGE_FLOAT_HUD_POS_KEY = "edgeFloatHudPos";
+    const PAD = 10;
+    const CLUSTER_SIZE = 52;
+
+    function isClusterVisible(cluster) {
+        if (!cluster) {
+            return false;
+        }
+        const st = global.getComputedStyle(cluster);
+        if (st.display === "none" || st.visibility === "hidden") {
+            return false;
+        }
+        return cluster.offsetWidth > 0 && cluster.offsetHeight > 0;
+    }
+
+    function parseStylePx(cluster, prop) {
+        const v = parseFloat(cluster.style[prop]);
+        return Number.isFinite(v) ? v : null;
+    }
+
+    function readClusterPos(cluster) {
+        const r = cluster.getBoundingClientRect();
+        const styleLeft = parseStylePx(cluster, "left");
+        const styleTop = parseStylePx(cluster, "top");
+        let left = r.left;
+        let top = r.top;
+        const w = r.width || cluster.offsetWidth || CLUSTER_SIZE;
+        const h = r.height || cluster.offsetHeight || CLUSTER_SIZE;
+        if (
+            styleLeft != null &&
+            styleTop != null &&
+            (w === 0 || h === 0 || (Math.abs(left) < 1 && Math.abs(top) < 1 && (styleLeft > 1 || styleTop > 1)))
+        ) {
+            left = styleLeft;
+            top = styleTop;
+        }
+        return { left, top, width: w, height: h };
+    }
+
+    function clampHudPos(left, top, cluster) {
+        const w = cluster.offsetWidth || CLUSTER_SIZE;
+        const h = cluster.offsetHeight || CLUSTER_SIZE;
+        const vw = global.innerWidth;
+        const vh = global.innerHeight;
+        const maxL = Math.max(PAD, vw - w - PAD);
+        const maxT = Math.max(PAD, vh - h - PAD);
+        return {
+            left: Math.min(Math.max(PAD, left), maxL),
+            top: Math.min(Math.max(PAD, top), maxT),
+        };
+    }
+
+    function loadSavedHudPos() {
+        try {
+            const raw = global.localStorage.getItem(EDGE_FLOAT_HUD_POS_KEY);
+            if (!raw) {
+                return null;
+            }
+            const p = JSON.parse(raw);
+            const left = Number(p.left);
+            const top = Number(p.top);
+            if (!Number.isFinite(left) || !Number.isFinite(top)) {
+                return null;
+            }
+            // 嵌入 iframe 时浮标会隐藏，旧逻辑可能把 10,10 写入 localStorage。
+            if (left <= PAD + 1 && top <= PAD + 1) {
+                return null;
+            }
+            return {
+                left,
+                top,
+                dock: p.dock === "left" ? "left" : "right",
+            };
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function saveHudPos(left, top, dock) {
+        if (!Number.isFinite(left) || !Number.isFinite(top)) {
+            return;
+        }
+        if (left < 0 || top < 0) {
+            return;
+        }
+        try {
+            global.localStorage.setItem(
+                EDGE_FLOAT_HUD_POS_KEY,
+                JSON.stringify({ left, top, dock: dock === "left" ? "left" : "right" }),
+            );
+        } catch (_) {
+            /* ignore */
+        }
+    }
+    /** 跳转前保存当前 DOM 位置，避免下一页读到旧值或 0,0 吸附结果。 */
+    function persistHudPosition(cluster) {
+        if (!cluster || !isClusterVisible(cluster)) {
+            return;
+        }
+        const pos = readClusterPos(cluster);
+        if (pos.width <= 0 || pos.height <= 0) {
+            return;
+        }
+        const c = clampHudPos(pos.left, pos.top, cluster);
+        const dock = cluster.dataset.dock === "left" ? "left" : "right";
+        saveHudPos(c.left, c.top, dock);
+    }
+
+    function initEdgeFloatHud(options) {
+        if (global.__edgeFloatHudInitialized) {
+            return;
+        }
+        const pageId = (options && options.pageId) || "chart";
+        const cluster = document.getElementById("edge-float-cluster");
+        const hud = document.getElementById("edge-float-hud");
+        const menu = document.getElementById("edge-float-menu");
+        if (!cluster || !hud) {
+            return;
+        }
+        if (!isClusterVisible(cluster)) {
+            return;
+        }
+        global.__edgeFloatHudInitialized = true;
+
+        const navigateFn =
+            options && typeof options.onNavigate === "function"
+                ? options.onNavigate
+                : global.edgeFloatNavigateToPage;
+        let drag = false;
+        let moved = false;
+        let ptrId = null;
+        let sx = 0;
+        let sy = 0;
+        let ox = 0;
+        let oy = 0;
+        let menuHideTimer = null;
+
+        function hideMenuImmediate() {
+            if (menuHideTimer != null) {
+                clearTimeout(menuHideTimer);
+                menuHideTimer = null;
+            }
+            if (menu) {
+                menu.classList.remove("is-open");
+                menu.setAttribute("aria-hidden", "true");
+                menu.inert = true;
+                hud.setAttribute("aria-expanded", "false");
+            }
+        }
+
+        function scheduleHideMenu() {
+            if (menuHideTimer != null) {
+                clearTimeout(menuHideTimer);
+            }
+            menuHideTimer = global.setTimeout(() => {
+                menuHideTimer = null;
+                hideMenuImmediate();
+            }, 400);
+        }
+
+        function positionMenu() {
+            if (!menu || !menu.classList.contains("is-open")) {
+                return;
+            }
+            const r = cluster.getBoundingClientRect();
+            const dock = cluster.dataset.dock === "left" ? "left" : "right";
+            const gap = 4;
+            menu.style.display = "flex";
+            const mw = menu.offsetWidth || 168;
+            const mh = menu.offsetHeight || 160;
+            let left;
+            if (dock === "left") {
+                left = r.right + gap;
+            } else {
+                left = r.left - gap - mw;
+            }
+            let top = r.top + r.height / 2 - mh / 2;
+            top = Math.min(Math.max(8, top), global.innerHeight - mh - 8);
+            left = Math.min(Math.max(8, left), global.innerWidth - mw - 8);
+            menu.style.left = `${Math.round(left)}px`;
+            menu.style.top = `${Math.round(top)}px`;
+            menu.style.right = "auto";
+            menu.style.bottom = "auto";
+        }
+
+        function showMenu() {
+            if (!menu || drag) {
+                return;
+            }
+            if (menuHideTimer != null) {
+                clearTimeout(menuHideTimer);
+                menuHideTimer = null;
+            }
+            menu.classList.add("is-open");
+            menu.setAttribute("aria-hidden", "false");
+            menu.inert = false;
+            hud.setAttribute("aria-expanded", "true");
+            requestAnimationFrame(() => {
+                requestAnimationFrame(positionMenu);
+            });
+        }
+
+        let snapTransTimer = null;
+        let menuFollowRaf = null;
+
+        function stopMenuFollowRaf() {
+            if (menuFollowRaf != null) {
+                cancelAnimationFrame(menuFollowRaf);
+                menuFollowRaf = null;
+            }
+        }
+
+        function startMenuFollowRaf() {
+            stopMenuFollowRaf();
+            const tick = () => {
+                if (menu && menu.classList.contains("is-open")) {
+                    positionMenu();
+                    menuFollowRaf = requestAnimationFrame(tick);
+                } else {
+                    menuFollowRaf = null;
+                }
+            };
+            menuFollowRaf = requestAnimationFrame(tick);
+        }
+
+        function applyHorizontalEdgeSnap(snapOptions = {}) {
+            if (!isClusterVisible(cluster)) {
+                return false;
+            }
+            const animateSnap = Boolean(snapOptions.animateSnap);
+            const pos = readClusterPos(cluster);
+            if (pos.width <= 0 || pos.height <= 0) {
+                return false;
+            }
+            const vw = global.innerWidth;
+            const vh = global.innerHeight;
+            const centerX = pos.left + pos.width / 2;
+            const snapLeft = centerX < vw / 2;
+            const dock = snapLeft ? "left" : "right";
+            cluster.dataset.dock = dock;
+            const left = snapLeft ? PAD : vw - cluster.offsetWidth - PAD;
+            const top = Math.min(
+                Math.max(PAD, pos.top),
+                Math.max(PAD, vh - cluster.offsetHeight - PAD),
+            );
+
+            const applyPos = () => {
+                if (!isClusterVisible(cluster)) {
+                    return;
+                }
+                cluster.style.left = `${Math.round(left)}px`;
+                cluster.style.top = `${Math.round(top)}px`;
+                cluster.style.right = "auto";
+                cluster.style.bottom = "auto";
+                saveHudPos(left, top, dock);
+                if (menu && menu.classList.contains("is-open")) {
+                    positionMenu();
+                }
+            };
+
+            if (snapTransTimer != null) {
+                clearTimeout(snapTransTimer);
+                snapTransTimer = null;
+            }
+            stopMenuFollowRaf();
+
+            if (animateSnap) {
+                cluster.style.transition =
+                    "left 0.52s cubic-bezier(0.22, 0.82, 0.28, 1), top 0.52s cubic-bezier(0.22, 0.82, 0.28, 1)";
+                requestAnimationFrame(() => {
+                    requestAnimationFrame(applyPos);
+                });
+                if (menu && menu.classList.contains("is-open")) {
+                    startMenuFollowRaf();
+                }
+                snapTransTimer = global.setTimeout(() => {
+                    cluster.style.transition = "";
+                    snapTransTimer = null;
+                    stopMenuFollowRaf();
+                    if (menu && menu.classList.contains("is-open")) {
+                        positionMenu();
+                    }
+                }, 560);
+            } else {
+                cluster.style.transition = "none";
+                applyPos();
+            }
+            return true;
+        }
+
+        function placeDefault() {
+            const vw = global.innerWidth;
+            const vh = global.innerHeight;
+            const w = cluster.offsetWidth || CLUSTER_SIZE;
+            const h = cluster.offsetHeight || CLUSTER_SIZE;
+            cluster.style.left = `${Math.round(vw - w - PAD)}px`;
+            cluster.style.top = `${Math.round((vh - h) / 2)}px`;
+            cluster.style.right = "auto";
+            cluster.style.bottom = "auto";
+            cluster.dataset.dock = "right";
+        }
+
+        const saved = loadSavedHudPos();
+        if (saved) {
+            const c = clampHudPos(saved.left, saved.top, cluster);
+            cluster.style.left = `${Math.round(c.left)}px`;
+            cluster.style.top = `${Math.round(c.top)}px`;
+            cluster.style.right = "auto";
+            cluster.style.bottom = "auto";
+            cluster.dataset.dock = saved.dock;
+        } else {
+            placeDefault();
+        }
+
+        let layoutSnapAttempts = 0;
+        const scheduleLayoutSnap = () => {
+            if (layoutSnapAttempts >= 12) {
+                return;
+            }
+            layoutSnapAttempts += 1;
+            requestAnimationFrame(() => {
+                if (!isClusterVisible(cluster)) {
+                    return;
+                }
+                const ok = applyHorizontalEdgeSnap({ animateSnap: false });
+                if (!ok) {
+                    scheduleLayoutSnap();
+                }
+            });
+        };
+        scheduleLayoutSnap();
+
+        cluster.addEventListener("mouseenter", () => {
+            showMenu();
+        });
+        cluster.addEventListener("mouseleave", (e) => {
+            const rel = e.relatedTarget;
+            if (rel && menu && (menu === rel || menu.contains(rel))) {
+                return;
+            }
+            scheduleHideMenu();
+        });
+
+        if (menu) {
+            menu.addEventListener("mouseenter", () => {
+                if (menuHideTimer != null) {
+                    clearTimeout(menuHideTimer);
+                    menuHideTimer = null;
+                }
+                showMenu();
+            });
+            menu.addEventListener("mouseleave", (e) => {
+                const rel = e.relatedTarget;
+                if (rel && (cluster === rel || cluster.contains(rel))) {
+                    return;
+                }
+                scheduleHideMenu();
+            });
+            if (global.EdgeFloatNav) {
+                global.EdgeFloatNav.renderMenu(menu, pageId, navigateFn, hideMenuImmediate);
+            }
+        }
+
+        hud.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) {
+                return;
+            }
+            hideMenuImmediate();
+            cluster.style.transition = "none";
+            drag = true;
+            moved = false;
+            ptrId = e.pointerId;
+            hud.setPointerCapture(ptrId);
+            const r = cluster.getBoundingClientRect();
+            sx = e.clientX;
+            sy = e.clientY;
+            ox = r.left;
+            oy = r.top;
+            e.preventDefault();
+        });
+
+        hud.addEventListener("pointermove", (e) => {
+            if (!drag || e.pointerId !== ptrId) {
+                return;
+            }
+            cluster.style.transition = "none";
+            if (Math.hypot(e.clientX - sx, e.clientY - sy) > 5) moved = true;
+            const nx = ox + (e.clientX - sx);
+            const ny = oy + (e.clientY - sy);
+            const maxL = global.innerWidth - cluster.offsetWidth - PAD;
+            const maxT = global.innerHeight - cluster.offsetHeight - PAD;
+            const cx = Math.min(Math.max(PAD, nx), Math.max(PAD, maxL));
+            const cy = Math.min(Math.max(PAD, ny), Math.max(PAD, maxT));
+            cluster.style.left = `${Math.round(cx)}px`;
+            cluster.style.top = `${Math.round(cy)}px`;
+            cluster.style.right = "auto";
+            cluster.style.bottom = "auto";
+            const vw = global.innerWidth;
+            cluster.dataset.dock = cx + cluster.offsetWidth / 2 < vw / 2 ? "left" : "right";
+            if (menu && menu.classList.contains("is-open")) {
+                positionMenu();
+            }
+        });
+
+        const endDrag = (e) => {
+            if (!drag || (ptrId != null && e.pointerId !== ptrId)) {
+                return;
+            }
+            drag = false;
+            try {
+                hud.releasePointerCapture(ptrId);
+            } catch (_) {
+                /* ignore */
+            }
+            ptrId = null;
+            applyHorizontalEdgeSnap({ animateSnap: true });
+            if (!moved && e.type === "pointerup") showMenu();
+        };
+
+        hideMenuImmediate();
+        hud.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault(); showMenu();
+                menu.querySelector("button")?.focus();
+            }
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && menu.classList.contains("is-open")) {
+                hideMenuImmediate(); hud.focus();
+            }
+        });
+        document.addEventListener("pointerdown", (event) => {
+            if (!cluster.contains(event.target) && !menu.contains(event.target)) hideMenuImmediate();
+        });
+        hud.addEventListener("pointerup", endDrag);
+        hud.addEventListener("pointercancel", endDrag);
+
+        global.addEventListener("resize", () => {
+            if (!isClusterVisible(cluster)) {
+                return;
+            }
+            applyHorizontalEdgeSnap({ animateSnap: false });
+        });
+
+        global.addEventListener("beforeunload", () => {
+            persistHudPosition(cluster);
+        });
+
+        global.addEventListener("pagehide", () => {
+            persistHudPosition(cluster);
+        });
+    }
+
+    global.EdgeFloatHud = {
+        EDGE_FLOAT_HUD_POS_KEY,
+        persistHudPosition,
+        isClusterVisible,
+    };
+    global.initEdgeFloatHud = initEdgeFloatHud;
+
+    function autoInitEdgeFloatHud() {
+        if (global.__edgeFloatHudInitialized) {
+            return;
+        }
+        const pageId = String(global.PAGE_VIEW || "").trim();
+        if (!pageId || !global.document || !global.document.getElementById("edge-float-hud")) {
+            return;
+        }
+        initEdgeFloatHud({ pageId, onNavigate: global.edgeFloatNavigateToPage });
+    }
+
+    if (global.document) {
+        if (global.document.readyState === "loading") {
+            global.document.addEventListener("DOMContentLoaded", autoInitEdgeFloatHud, { once: true });
+        } else {
+            global.setTimeout(autoInitEdgeFloatHud, 0);
+        }
+    }
+})(window);
+
+</script>
+</body>
+</html>

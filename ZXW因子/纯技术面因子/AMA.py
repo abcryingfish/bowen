@@ -633,13 +633,26 @@ def _decode_float_array(raw: object) -> np.ndarray:
 
 
 def _encode_datetime_array(values: pd.DatetimeIndex) -> bytes:
-    return np.ascontiguousarray(values.asi8, dtype=np.int64).tobytes()
+    # 固定纳秒，避免 pandas 微秒日期被误读成纳秒。
+    dates = values.to_numpy(dtype="datetime64[ns]")
+    return np.ascontiguousarray(dates.view(np.int64)).tobytes()
 
 
-def _decode_datetime_array(raw: object) -> pd.DatetimeIndex:
+def _decode_datetime_array(raw: object, *, last_dt: object | None = None) -> pd.DatetimeIndex:
     if isinstance(raw, memoryview):
         raw = raw.tobytes()
-    return pd.to_datetime(np.frombuffer(raw, dtype=np.int64).copy())
+    integers = np.frombuffer(raw, dtype=np.int64).copy()
+    dates = pd.to_datetime(integers, unit="ns")
+    if last_dt is None or len(dates) == 0:
+        return dates
+    expected = pd.Timestamp(last_dt).floor("D")
+    if dates[-1].floor("D") == expected:
+        return dates
+    # 旧缓存可能以微秒写入，仅在真实末日匹配时兼容。
+    legacy_dates = pd.to_datetime(integers, unit="us")
+    if legacy_dates[-1].floor("D") != expected:
+        raise ValueError("AMA 状态尾部日期与 last_dt 不一致")
+    return legacy_dates
 
 
 def load_ama_state_cache(
@@ -670,7 +683,7 @@ def load_ama_state_cache(
     states: dict[str, dict[str, Any]] = {}
     for _, row in frame.iterrows():
         try:
-            tail_dates = _decode_datetime_array(row["tail_dates_bytes"])
+            tail_dates = _decode_datetime_array(row["tail_dates_bytes"], last_dt=row["last_dt"])
             close_tail = _decode_float_array(row["close_tail_bytes"])
             ama_tail = _decode_float_array(row["ama_tail_bytes"])
             if not (len(tail_dates) == len(close_tail) == len(ama_tail)):

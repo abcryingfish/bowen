@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
 import time
 from pathlib import Path
 
@@ -59,6 +60,86 @@ HORIZONS = ("ultra_short", "5d", "20d")
 TARGETS = tuple(f"delta_{side}_{horizon}" for horizon in HORIZONS for side in ("peak", "valley"))
 STATES = ("valley_bullish", "peak_bearish", "two_sided_high_volatility", "sideways_bullish", "sideways_bearish")
 STATE_NAMES = {"valley_bullish": "波谷看涨", "peak_bearish": "波峰看跌", "two_sided_high_volatility": "双向高波", "sideways_bullish": "横盘看涨", "sideways_bearish": "横盘看跌"}
+HISTORY_USAGE_COLUMNS = ["prediction_origin", "evaluation_eligible", "evaluation_note"]
+FINAL_MODEL_TEST_START = pd.Timestamp("2023-01-01")
+
+
+def mark_history_usage(frame: pd.DataFrame, origin: str) -> pd.DataFrame:
+    """展示库不充当逐层 OOF / 历史成分均已验证的回测输入。"""
+    result = frame.copy()
+    result["prediction_origin"] = origin
+    result["evaluation_eligible"] = False
+    result["evaluation_note"] = (
+        "最终模型历史重构，非逐层样本外预测，仅供展示"
+        if origin == "historical_reconstruction"
+        else "展示推理；历史成分与逐层样本外资格未经完整验证，不用于无偏回测"
+    )
+    return result
+
+
+def annotate_existing_history(output_path: Path = OUTPUT_PATH) -> dict[str, object]:
+    """只补历史用途字段，保留原始概率；逐文件备份并原子替换。"""
+    files = set(_partition_files(output_path, "probability") + _partition_files(output_path, "diagnostics"))
+    files.update(output_path.glob("sector_probability*_15.parquet"))
+    files.update(output_path.glob("sector_signal_diagnostics*.parquet"))
+    changed = []
+    for path in sorted(files):
+        previous = pd.read_parquet(path)
+        if all(c in previous for c in HISTORY_USAGE_COLUMNS) and previous["evaluation_eligible"].eq(False).all():
+            continue
+        updated = mark_history_usage(previous, "legacy_unverified")
+        early = pd.to_datetime(updated["time"]) < FINAL_MODEL_TEST_START
+        updated.loc[early, "prediction_origin"] = "historical_reconstruction"
+        updated.loc[early, "evaluation_note"] = "最终模型历史重构，非逐层样本外预测，仅供展示"
+        backup = output_path / "_history_usage_backup" / path.relative_to(output_path)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        if not backup.exists():
+            shutil.copy2(path, backup)
+        temporary = path.with_name(f"{path.name}.{os.getpid()}.usage.tmp")
+        updated.to_parquet(temporary, index=False, compression="zstd")
+        verified = pd.read_parquet(temporary)
+        original_columns = [c for c in previous if c not in HISTORY_USAGE_COLUMNS]
+        if not verified[original_columns].equals(previous[original_columns]):
+            raise ValueError(f"历史资格迁移改变了原始数据，停止替换: {path}")
+        temporary.replace(path)
+        changed.append(str(path))
+        print(f"[历史资格] {path.name}: {len(previous)}行，仅供展示", flush=True)
+    csv_path = output_path / "sector_probability_latest_15.csv"
+    latest_path = output_path / "sector_probability_latest_15.parquet"
+    if latest_path.exists():
+        pd.read_parquet(latest_path).to_csv(csv_path, index=False, encoding="utf-8-sig")
+    manifest_path = output_path / "daily_signal_manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["evaluation_eligible"] = False
+        manifest["evaluation_policy"] = "展示库不得作为无偏回测输入；历史重构不具备逐层OOF资格"
+        hashes = manifest.setdefault("file_sha256", {})
+        for key in ("latest", "date", "csv", "diagnostics_latest", "diagnostics_date"):
+            if value := manifest.get("files", {}).get(key):
+                path = Path(value)
+                if path.exists():
+                    hashes[key] = sha256_file(path)
+        asof = pd.Timestamp(manifest["asof_time"])
+        for kind, key in (("probability", "history_partitions"), ("diagnostics", "diagnostics_history_partitions")):
+            path = _monthly_partition_path(output_path, kind, asof)
+            if path.exists():
+                hashes[key] = [sha256_file(path)]
+        manifest["history_usage_migration"] = {"changed_files": len(changed), "backup": str(output_path / "_history_usage_backup")}
+        temporary = manifest_path.with_suffix(".json.tmp")
+        temporary.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary.replace(manifest_path)
+    return {"changed_files": len(changed), "evaluation_eligible": False, "original_values_unchanged": True}
+
+
+def align_input_rows(base: pd.DataFrame, frame: pd.DataFrame, source: str) -> pd.DataFrame:
+    """先验证代码、日期、板块类别完全一致，再按基准主键重排。"""
+    frame = normalise(frame)
+    expected = pd.MultiIndex.from_frame(base[KEYS])
+    actual = pd.MultiIndex.from_frame(frame[KEYS])
+    missing, extra = expected.difference(actual), actual.difference(expected)
+    if len(missing) or len(extra):
+        raise ValueError(f"{source}主键集合不一致: 缺少{len(missing)}，多出{len(extra)}")
+    return base[KEYS].merge(frame, on=KEYS, how="left", sort=False, validate="one_to_one")
 
 
 def _history_partition_root(output_path: Path, kind: str) -> Path:
@@ -139,7 +220,11 @@ def partitionize_existing_history(output_path: Path = OUTPUT_PATH) -> dict[str, 
         if not legacy.exists():
             result[kind] = {"status": "missing", "path": str(legacy)}
             continue
-        frame = pd.read_parquet(legacy, columns=columns)
+        frame = pd.read_parquet(legacy)
+        if columns is not None:
+            frame = frame[columns + [c for c in HISTORY_USAGE_COLUMNS if c in frame]]
+        if not all(c in frame for c in HISTORY_USAGE_COLUMNS):
+            frame = mark_history_usage(frame, "legacy_unverified")
         paths = _write_month_partition(frame, output_path, kind)
         result[kind] = {"status": "migrated", "rows": int(len(frame)), "partitions": [str(path) for path in paths]}
     manifest_path = output_path / "daily_signal_manifest.json"
@@ -167,9 +252,14 @@ def sha256_file(path: Path) -> str:
 
 def normalise(frame: pd.DataFrame) -> pd.DataFrame:
     frame = frame.copy()
+    if frame[KEYS].isna().any().any():
+        raise ValueError("因子输入主键为空或重复")
     frame["htsc_code"] = frame["htsc_code"].astype(str).str.strip().str.upper()
     frame["time"] = pd.to_datetime(frame["time"], errors="coerce").dt.floor("D")
-    if frame[KEYS].isna().any().any() or frame.duplicated(KEYS).any():
+    frame["sector_family"] = frame["sector_family"].astype(str).str.strip()
+    if (frame[KEYS].isna().any().any() or frame.duplicated(["htsc_code", "time"]).any()
+            or frame["htsc_code"].eq("").any()
+            or not frame["sector_family"].eq(frame["htsc_code"].str[:3]).all()):
         raise ValueError("因子输入主键为空或重复")
     return frame
 
@@ -190,9 +280,8 @@ def load_technical_scores(asof_date: pd.Timestamp | None) -> pd.DataFrame:
         frame = normalise(pd.read_parquet(path))
         rows = latest_rows(frame, asof_date)
         if base is None:
-            base = rows[KEYS].copy()
-        elif not rows[KEYS].equals(base[KEYS]):
-            rows = rows.merge(base[KEYS], on=KEYS, how="inner", validate="one_to_one")
+            base = rows[KEYS].reset_index(drop=True)
+        rows = align_input_rows(base, rows, f"技术子组 {indicator}")
         for target in TARGETS:
             model = lgb.Booster(model_file=str(TECH_SUBGROUP_MODEL_PATH / indicator / f"{target}.txt"))
             features = model.feature_name()
@@ -244,7 +333,11 @@ def build_continuous_scores(asof_date: pd.Timestamp | None) -> pd.DataFrame:
         )
         current = frame[KEYS + technical_subgroup_columns + [f"pred_{target}" for target in TARGETS]].copy()
         current = current.rename(columns={f"pred_{target}": f"score_{group}_{target}" for target in TARGETS})
-        base = current if base is None else base.merge(current, on=KEYS, how="inner", validate="one_to_one")
+        if base is None:
+            base = current
+        else:
+            current = align_input_rows(base, current, f"因子组 {group}")
+            base = base.merge(current, on=KEYS, how="left", sort=False, validate="one_to_one")
     if base is None or base.empty:
         raise RuntimeError("各因子组没有共同的最新板块截面")
     if base["time"].nunique() != 1:
@@ -339,6 +432,7 @@ def backfill_probability_history(output_path: Path = OUTPUT_PATH) -> dict[str, o
         )
         source[f"{horizon}_event_strength"] = source[columns].max(axis=1)
     source = source.sort_values(KEYS).reset_index(drop=True)
+    source = mark_history_usage(source, "historical_reconstruction")
     output_path.mkdir(parents=True, exist_ok=True)
     partition_paths = _write_month_partition(source, output_path, "probability")
     latest_date = source["time"].max()
@@ -397,8 +491,8 @@ def _load_prediction_columns(path: Path | list[Path], prefix: str) -> pd.DataFra
 def backfill_diagnostics_history(output_path: Path = OUTPUT_PATH) -> dict[str, object]:
     """从已落盘的各阶段测试预测重建完整历史诊断层。
 
-    该回填覆盖部署测试期（2023-01-03 至当前阶段最新交易日）。
-    它只使用已保存的模型预测和模型系数，不读取未来标签，也不重新训练。
+    该回填包含开发期，但最终 Ridge / 校准器已见过开发期标签。
+    所有重构行仅供展示，不具备逐层样本外评估资格。
     """
     if not FINAL_SCORE_BACKFILL_PATH.exists():
         raise FileNotFoundError(f"最终预测文件不存在: {FINAL_SCORE_BACKFILL_PATH}")
@@ -512,9 +606,9 @@ def backfill_diagnostics_history(output_path: Path = OUTPUT_PATH) -> dict[str, o
         probabilities[f"{horizon}_event_strength"] = probabilities[columns].max(axis=1)
     base = base.merge(probabilities, on=KEYS, how="left", validate="one_to_one")
 
-    base = base.sort_values(KEYS).reset_index(drop=True)
+    base = mark_history_usage(base.sort_values(KEYS).reset_index(drop=True), "historical_reconstruction")
     output_path.mkdir(parents=True, exist_ok=True)
-    probability_columns = KEYS + [
+    probability_columns = KEYS + HISTORY_USAGE_COLUMNS + [
         column
         for column in base.columns
         if column.startswith(("ultra_short_prob_", "5d_prob_", "20d_prob_"))
@@ -576,13 +670,19 @@ def backfill_diagnostics_history(output_path: Path = OUTPUT_PATH) -> dict[str, o
 
 def run_daily(*, asof_date: str | None = None, output_path: Path = OUTPUT_PATH) -> dict[str, object]:
     parsed_date = pd.Timestamp(asof_date) if asof_date else None
+    if parsed_date is not None and parsed_date < FINAL_MODEL_TEST_START:
+        raise ValueError("最终模型日推理只允许2023年及以后；开发期历史须显式重构并标注仅供展示")
     scores = build_continuous_scores(parsed_date)
     ranked_features = rank_features(scores)
     probabilities = predict_probabilities(scores)
     actual_date = pd.Timestamp(probabilities["time"].max())
+    if actual_date < FINAL_MODEL_TEST_START:
+        raise ValueError("最终模型输入日期早于封存测试期，禁止作为每日推理发布")
     diagnostics = scores.merge(ranked_features, on=KEYS, how="inner", validate="one_to_one")
     diagnostics = diagnostics.merge(probabilities, on=KEYS, how="inner", validate="one_to_one")
     diagnostics = diagnostics.sort_values(["time", "htsc_code"]).reset_index(drop=True)
+    probabilities = mark_history_usage(probabilities, "fixed_model_inference")
+    diagnostics = mark_history_usage(diagnostics, "fixed_model_inference")
     reconstruction_errors = {}
     for target in TARGETS:
         contribution_columns = [f"contrib_{group}_{target}" for group in GROUPS]
@@ -635,6 +735,8 @@ def run_daily(*, asof_date: str | None = None, output_path: Path = OUTPUT_PATH) 
         "event_count": 15,
         "periods": {"ultra_short": "超短1-3交易日", "5d": "短期5交易日", "20d": "中期20交易日"},
         "training_or_tuning": False,
+        "evaluation_eligible": False,
+        "evaluation_policy": "展示库不能替代逐层OOF及历史成分资格验证；重构历史仅供展示",
         "model_paths": {"core_blend": str(BLEND_MODEL_PATH), "state_probability": str(STATE_MODEL_PATH)},
         "files": {
         "latest": str(latest_path), "date": str(date_path), "history": str(_history_partition_root(output_path, "probability")), "csv": str(csv_path),
@@ -667,7 +769,11 @@ def main() -> None:
     parser.add_argument("--backfill-history", action="store_true", help="用已有部署期15事件概率回填每日历史")
     parser.add_argument("--backfill-all-history", action="store_true", help="用各阶段已保存预测回填完整诊断历史")
     parser.add_argument("--partitionize-existing", action="store_true", help="将旧版单文件历史迁移为按月 merged.parquet")
+    parser.add_argument("--annotate-history-usage", action="store_true", help="备份并标注既有历史仅供展示，不改概率数值")
     args = parser.parse_args()
+    if args.annotate_history_usage:
+        print(json.dumps(annotate_existing_history(args.output_path), ensure_ascii=False, indent=2))
+        return
     if args.partitionize_existing:
         print(json.dumps(partitionize_existing_history(args.output_path), ensure_ascii=False, indent=2))
         return

@@ -27,6 +27,35 @@ def load_module():
     return module
 
 
+def test_constituent_snapshot_preserves_missing_source_and_integer_schema(tmp_path):
+    module = load_module()
+    members = pd.DataFrame({
+        "指数代码": ["881001", "886109", "881001"],
+        "板块名称": ["正常", "缺成分", "正常"],
+        "股票代码": ["600000.SH", "", "920001.BJ"],
+        "市场": ["SH", "", "BJ"],
+        "本地市场ID": [17, "", 33], "成分排序": [1, "", 2],
+    })
+    result = module.prepare_constituent_snapshot(members, "2026-10-09", "test12345678")
+    path = module.write_partition(result, tmp_path, "raw", "2026-10-09")
+    saved = pl.read_parquet(path)
+    assert saved.schema["本地市场ID"] == pl.Int64
+    assert saved.schema["成分排序"] == pl.Int64
+    assert saved["本地市场ID"].to_list() == [17, None, 33]
+    assert saved["eligible"].to_list() == [True, False, False]
+    assert saved["exclusion_reason"].to_list() == [None, "源端缺少成分股", "北交所强制排除"]
+    assert saved.filter(pl.col("eligible"))["stock_code"].to_list() == ["600000.SH"]
+    assert members["本地市场ID"].tolist() == [17, "", 33]
+
+
+def test_constituent_snapshot_null_stock_is_not_eligible():
+    module = load_module()
+    members = pd.DataFrame({"指数代码": ["886109"], "股票代码": [None]})
+    result = module.prepare_constituent_snapshot(members, "2026-10-09", "test")
+    assert not result.loc[0, "eligible"]
+    assert result.loc[0, "exclusion_reason"] == "源端缺少成分股"
+
+
 def write_stockname_fixture(
     path: Path,
     groups=(("881", 90), ("882", 33), ("885", 293), ("886", 96)),

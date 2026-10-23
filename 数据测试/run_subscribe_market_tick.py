@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from datetime import datetime
@@ -25,8 +26,8 @@ TYPE_QUERY = [("XSHG", "stock"), ("XSHE", "stock")]
 DURATION_SEC = 120
 PROGRESS_INTERVAL_SEC = 30
 
-USER = "MDIL1_01042"
-PASSWORD = "weS._+7atE4Vdr"
+USER = os.getenv("INSIGHT_USER", "")
+PASSWORD = os.getenv("INSIGHT_PASSWORD", "")
 
 
 class TickCollector:

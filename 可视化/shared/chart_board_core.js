@@ -412,6 +412,7 @@ let tvDayMinuteRefreshTimer = null;
 let tvDayMinuteRefreshToken = 0;
 let tvDayMinuteActiveRequest = false;
 let tvDayMinuteModalState = null;
+const tvDayMinutePrevCloseCache = new Map();
 let tvDayMinuteBarsCache = [];
 let tvDayMinuteKeyboardIndex = -1;
 let tvDayMinuteMouseIndex = -1;
@@ -711,6 +712,7 @@ function ensureTvDayModal() {
         <div class="tv-day-modal" role="dialog" aria-modal="true" aria-labelledby="tv-day-modal-title">
             <div class="tv-day-modal-header">
                 <span id="tv-day-modal-title">TradingView</span>
+                <span id="tv-day-minute-baseline-note" role="status" style="color: #9ca3af; font-size: 12px;"></span>
                 <button id="tv-day-modal-close" class="tv-day-modal-close" type="button" aria-label="关闭">×</button>
             </div>
             <div class="tv-day-modal-body">
@@ -784,6 +786,57 @@ async function fetchTvDayMinuteBars(code, dayTs) {
         throw new Error(message);
     }
     return Array.isArray(body.bars) ? body.bars : [];
+}
+
+async function fetchTvDayMinutePrevClose(code, dayTs, firstAvailableTime = null) {
+    const key = `${code}|${dayTs}`;
+    const cached = tvDayMinutePrevCloseCache.get(key);
+    if (cached && Date.now() - cached.createdAt < 5 * 60 * 1000) {
+        return cached.promise;
+    }
+    const entry = { createdAt: Date.now(), promise: null };
+    entry.promise = (async () => {
+        // 通常只查最近 32 天；长时间停牌时逐步向前查到数据起点。
+        const earliest = Number.isFinite(firstAvailableTime) && firstAvailableTime > 0
+            ? firstAvailableTime : Date.UTC(1990, 0, 1) / 1000;
+        let toTs = dayTs - 1;
+        let windowSeconds = 32 * 86400;
+        while (toTs >= earliest) {
+            const fromTs = Math.max(earliest, toTs - windowSeconds + 1);
+            const params = new URLSearchParams({
+                code, interval: "1day", adjust: "none",
+                from: String(fromTs), to: String(toTs), limit: "1"
+            });
+            const resp = await fetch(`${API_BASE_URL}/api/market/bars?${params}`, {
+                method: "GET", cache: "no-store"
+            });
+            const body = await resp.json();
+            if (!resp.ok && !isNoDataErrorResponse(resp.status, body)) {
+                throw new Error(body && body.error && body.error.message || "昨收价请求失败");
+            }
+            const rows = Array.isArray(body.bars) ? body.bars : [];
+            if (rows.length) {
+                const close = Number(rows[rows.length - 1].close);
+                return Number.isFinite(close) && close > 0 ? close : NaN;
+            }
+            toTs = fromTs - 1;
+            windowSeconds *= 4;
+        }
+        return NaN;
+    })();
+    tvDayMinutePrevCloseCache.delete(key);
+    tvDayMinutePrevCloseCache.set(key, entry);
+    if (tvDayMinutePrevCloseCache.size > 128) {
+        tvDayMinutePrevCloseCache.delete(tvDayMinutePrevCloseCache.keys().next().value);
+    }
+    try {
+        return await entry.promise;
+    } catch (err) {
+        if (tvDayMinutePrevCloseCache.get(key) === entry) {
+            tvDayMinutePrevCloseCache.delete(key);
+        }
+        throw err;
+    }
 }
 
 function formatTvDayTitleDate(dayTs) {
@@ -917,21 +970,25 @@ function updateTvDayMinuteChartData(bars, prevClose = NaN, fitContent = false) {
         return;
     }
     const prevClosePrice = Number(prevClose);
-    const openingPreviousBar = Number.isFinite(prevClosePrice)
+    const hasPrevClose = Number.isFinite(prevClosePrice) && prevClosePrice > 0;
+    const openingPreviousBar = hasPrevClose
         ? { close: prevClosePrice }
         : null;
-    const basePrice = Number.isFinite(prevClosePrice) && prevClosePrice !== 0
-        ? prevClosePrice
-        : Number(priceData[0] && priceData[0].value);
+    const basePrice = hasPrevClose ? prevClosePrice : NaN;
     const toPercent = (value) => (
         Number.isFinite(basePrice) && basePrice !== 0 && Number.isFinite(value)
             ? ((value - basePrice) / basePrice) * 100
             : 0
     );
-    const percentData = priceData.map((item) => ({
+    const percentData = hasPrevClose ? priceData.map((item) => ({
         time: item.time,
         value: toPercent(item.value)
-    }));
+    })) : [];
+    const baselineNote = document.getElementById("tv-day-minute-baseline-note");
+    if (baselineNote) {
+        baselineNote.textContent = hasPrevClose ? "" : "昨收不可用，涨跌幅暂不可用";
+    }
+    tvDayMinuteChart.priceScale("right").applyOptions({ visible: hasPrevClose });
     const maxAbsPct = Math.max(
         0.01,
         ...percentData.map((item) => Math.abs(Number(item.value))).filter(Number.isFinite)
@@ -939,14 +996,14 @@ function updateTvDayMinuteChartData(bars, prevClose = NaN, fitContent = false) {
     const priceRangeMin = basePrice * (1 - maxAbsPct / 100);
     const priceRangeMax = basePrice * (1 + maxAbsPct / 100);
     tvDayMinuteCandleSeries.applyOptions({
-        autoscaleInfoProvider: () => ({
+        autoscaleInfoProvider: (defaultImplementation) => hasPrevClose ? ({
             priceRange: { minValue: priceRangeMin, maxValue: priceRangeMax }
-        })
+        }) : defaultImplementation()
     });
     tvDayMinutePercentSeries.applyOptions({
-        autoscaleInfoProvider: () => ({
+        autoscaleInfoProvider: () => hasPrevClose ? ({
             priceRange: { minValue: -maxAbsPct, maxValue: maxAbsPct }
-        })
+        }) : null
     });
     tvDayMinuteCandleSeries.setData(priceData);
     tvDayMinutePercentSeries.setData(percentData);
@@ -1052,9 +1109,19 @@ async function loadTvDayMinuteChart(code, dayTs, prevClose = NaN, options = {}) 
         resetTvDayMinuteChart();
     }
     try {
-        const bars = await fetchTvDayMinuteBars(code, dayTs);
+        const state = tvDayMinuteModalState;
+        const [bars, resolvedPrevClose] = await Promise.all([
+            fetchTvDayMinuteBars(code, dayTs),
+            Number.isFinite(prevClose) && prevClose > 0
+                ? Promise.resolve(prevClose)
+                : fetchTvDayMinutePrevClose(code, dayTs, state && state.firstAvailableTime)
+                    .catch(() => NaN)
+        ]);
         if (token !== tvDayMinuteRefreshToken) {
             return;
+        }
+        if (state && state === tvDayMinuteModalState) {
+            state.prevClose = resolvedPrevClose;
         }
         if (!bars.length) {
             if (!silent) {
@@ -1064,9 +1131,9 @@ async function loadTvDayMinuteChart(code, dayTs, prevClose = NaN, options = {}) 
         }
         setTvDayMinuteStatus("", false);
         if (silent) {
-            updateTvDayMinuteChartData(bars, prevClose);
+            updateTvDayMinuteChartData(bars, resolvedPrevClose);
         } else {
-            renderTvDayMinuteChart(bars, prevClose);
+            renderTvDayMinuteChart(bars, resolvedPrevClose);
         }
     } catch (err) {
         if (token === tvDayMinuteRefreshToken) {
@@ -1108,7 +1175,7 @@ function stopTvDayMinuteAutoRefresh() {
 
 function startTvDayMinuteAutoRefresh(code, dayTs, prevClose = NaN) {
     stopTvDayMinuteAutoRefresh();
-    tvDayMinuteModalState = { code, dayTs, prevClose };
+    tvDayMinuteModalState = { code, dayTs, prevClose, firstAvailableTime: firstAvailableBarTime };
     tvDayMinuteRefreshTimer = setInterval(refreshTvDayMinuteModal, AUTO_REFRESH_SECONDS * 1000);
 }
 
@@ -1117,6 +1184,10 @@ function openTvDayModal(code, dayTs, prevClose = NaN) {
     const titleEl = document.getElementById("tv-day-modal-title");
     if (titleEl) {
         titleEl.textContent = `${String(code || "").trim()} ${formatTvDayTitleDate(dayTs)} 1分钟`;
+    }
+    const baselineNote = document.getElementById("tv-day-minute-baseline-note");
+    if (baselineNote) {
+        baselineNote.textContent = "";
     }
     mask.classList.add("visible");
     mask.setAttribute("aria-hidden", "false");
@@ -1137,7 +1208,7 @@ function openTvDayModalForBarIndex(barIndex) {
         return false;
     }
     const prevBar = barIndex > 0 ? barsCache[barIndex - 1] : null;
-    const prevClose = prevBar ? Number(prevBar.close) : NaN;
+    const prevClose = prevBar ? Number(prevBar.raw_close) : NaN;
     openTvDayModal(currentCode, dayTs, prevClose);
     return true;
 }
@@ -1315,6 +1386,38 @@ let clearCodeInputOnNextEdit = false;
 let codeSuggestTimer = null;
 let codeSuggestItems = [];
 let activeSuggestionIndex = -1;
+const codeNameByCode = new Map();
+let codeInputNameRequestId = 0;
+
+function extractCodeInputValue(value) {
+    const raw = String(value || "").trim();
+    // 名称仅参与量化页面展示；查询和跨页面状态仍使用纯代码。
+    const match = PAGE_VIEW === "quant" ? raw.match(/^(\d+\.[A-Z]+)\s+/i) : null;
+    return (match ? match[1] : raw).toUpperCase();
+}
+
+async function refreshCodeInputName() {
+    if (PAGE_VIEW !== "quant") {
+        return;
+    }
+    const code = normalizeCodeValue(currentCode);
+    const requestId = ++codeInputNameRequestId;
+    if (!codeNameByCode.has(code)) {
+        try {
+            await fetchCodeSuggestions(code);
+        } catch {
+            return;
+        }
+    }
+    // 旧请求不能覆盖新股票或正在编辑的搜索词。
+    if (requestId !== codeInputNameRequestId || code !== currentCode
+        || extractCodeInputValue(codeInput.value) !== code) {
+        return;
+    }
+    const name = codeNameByCode.get(code) || "";
+    codeInput.value = name ? `${code} ${name}` : code;
+}
+
 async function loadBacktestModelsCatalog() { }
 async function refreshBacktestOrderMarkers() { }
 function applyBacktestOrderMarkers() { }
@@ -4353,6 +4456,11 @@ async function fetchCodeSuggestions(keyword) {
             name: "",
             pinyin_initials: "",
         })).filter((item) => item.code);
+    if (PAGE_VIEW === "quant") {
+        for (const item of rawList) {
+            codeNameByCode.set(item.code, item.name);
+        }
+    }
     if (PAGE_BOOT.allowYkrsCurve) {
         return rawList;
     }
@@ -4797,7 +4905,7 @@ function pickBestSuggestionCode(raw, items) {
 }
 
 async function resolveCodeInputOnEnter() {
-    const raw = String(codeInput.value || "").trim().toUpperCase();
+    const raw = extractCodeInputValue(codeInput.value);
     if (!raw) {
         return "";
     }
@@ -4888,7 +4996,7 @@ function bindMainBoardNavLinks() {
         }
         linkEl.dataset.navBound = "1";
         linkEl.addEventListener("click", () => {
-            const typed = String(codeInput && codeInput.value ? codeInput.value : currentCode || "").trim().toUpperCase();
+            const typed = extractCodeInputValue(codeInput && codeInput.value ? codeInput.value : currentCode);
             if (typed && !isYkrsCurveDeniedOnThisSurface(typed)) {
                 currentCode = typed;
             }
@@ -5663,7 +5771,7 @@ async function applyPortfolioIndexOverlaySelection(showHint = false) {
 }
 
 async function switchCodeAndReload(nextCodeArg = null) {
-    const nextCode = String(nextCodeArg ?? codeInput.value).trim().toUpperCase();
+    const nextCode = extractCodeInputValue(nextCodeArg ?? codeInput.value);
     if (!nextCode) {
         logUiHint("code 不能为空");
         return;
@@ -5682,6 +5790,7 @@ async function switchCodeAndReload(nextCodeArg = null) {
         const previousCode = currentCode;
         codeInput.value = nextCode;
         currentCode = nextCode;
+        void refreshCodeInputName();
         applySignalChartVisibility();
         if (isInfoBoardPage()) {
             persistViewState();
@@ -5742,6 +5851,7 @@ async function switchCodeAndReload(nextCodeArg = null) {
             // 查询失败时不要覆盖上次浏览状态，并回退到可用 code。
             currentCode = previousCode;
             codeInput.value = previousCode;
+            void refreshCodeInputName();
             applySignalChartVisibility();
             applyPrimaryRightTabLabel();
             if (previousCode) {
@@ -5877,6 +5987,7 @@ function syncWatchlistSelectionToCurrentCode() {
         selectedWatchCode = code;
     }
     codeInput.value = code;
+    void refreshCodeInputName();
     renderWatchlist();
 }
 
@@ -5907,10 +6018,11 @@ window.getSignalTypeToggleState = getSignalTypeToggleState;
 window.getSignalSlotBindings = () => ({ ...signalSlotBindings });
 codeInput.addEventListener("focusin", () => {
     consumePendingCodeInputClear();
-    scheduleCodeSuggestions(codeInput.value);
+    scheduleCodeSuggestions(extractCodeInputValue(codeInput.value));
 });
 
 codeInput.addEventListener("input", () => {
+    codeInputNameRequestId += 1;
     scheduleCodeSuggestions(codeInput.value);
 });
 

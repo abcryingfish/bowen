@@ -41,8 +41,9 @@ def run(
         raise ValueError("目标标的和日期范围内没有有效回测数据")
     actual_codes = sorted(bt_df["htsc_code"].astype(str).str.upper().unique().tolist())
 
-    p("运行回测", 75, "Backtrader 执行 ConfigurableSignalStrategy")
+    p("运行回测", 40, "Backtrader 执行 ConfigurableSignalStrategy")
     result = run_zxw_backtest(
+        progress=progress,
         target_codes=actual_codes,
         df_multi=bt_df,
         strategy_cls=ConfigurableSignalStrategy,

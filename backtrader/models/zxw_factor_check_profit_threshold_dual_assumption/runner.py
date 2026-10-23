@@ -104,10 +104,12 @@ def run(
     if bt_df.empty or not actual_codes:
         raise ValueError("目标标的和日期范围内没有有效回测数据")
 
+    p("合并买卖信号", 30, "合并前端选择的买卖因子")
     bt_df = merge_strong_buy_signal(bt_df, frontend_buy_rules, frontend_buy_operator)
     bt_df = merge_strong_sell_signal(bt_df, frontend_sell_rules, frontend_sell_operator)
     bt_df = _neutralize_strong_sell_signal(bt_df)
 
+    p("回溯初始持仓", 35, "按模型既有规则确定初始持仓")
     init_w = compute_backscan_initial_weights(
         bt_df,
         actual_codes,
@@ -130,8 +132,9 @@ def run(
     strategy_kwargs["half_profit_multiplier"] = DEFAULT_HALF_PROFIT_MULTIPLIER
     strategy_kwargs["full_profit_multiplier"] = DEFAULT_FULL_PROFIT_MULTIPLIER
 
-    p("运行回测", 75, "Backtrader 执行 FactorCheckProfitThresholdDualAssumptionZxwStrategy")
+    p("运行回测", 40, "Backtrader 执行 FactorCheckProfitThresholdDualAssumptionZxwStrategy")
     result = run_zxw_backtest(
+        progress=progress,
         target_codes=actual_codes,
         df_multi=clip_df,
         strategy_cls=FactorCheckProfitThresholdDualAssumptionZxwStrategy,

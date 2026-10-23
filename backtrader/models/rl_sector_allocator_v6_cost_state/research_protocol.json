@@ -1,0 +1,18 @@
+{
+  "version": "v6_cost_state_weights_v1",
+  "train": ["2017-01-01", "2021-12-31"],
+  "validation": ["2022-01-01", "2022-12-31"],
+  "review": {"2023": ["2023-01-01", "2023-12-31"], "2024_2025": ["2024-01-01", "2025-12-31"], "2026_08": ["2026-01-01", "2026-08-31"]},
+  "algorithms": ["ppo", "lstm_ppo"],
+  "execution_modes": ["next_open", "close"],
+  "seeds": {"ppo": 29, "lstm_ppo": 11},
+  "profiles": ["balanced", "pnl_cost_2x", "pnl_cost_4x"],
+  "steps_each": 8192,
+  "checkpoint_steps": [4096, 8192],
+  "selection": "Use 2022 only; mean exposure >=80% and max drawdown <=30% first, otherwise least violation, then net return. All profiles reviewed after freezing, no later winner selection.",
+  "execution": "Same v5 engine/config; no mandatory pnl threshold trade, no min-holding stub, no new delay rule.",
+  "feature_version": "New fee-inclusive cost state, unitized holding performance, separate realized pnl, last trade price references; fixed economic scales and encoder group weights.",
+  "comparison": "Same architecture, feature set, seed and budget across weight profiles. Existing v5 remains separate reference because features/runtime differ.",
+  "limitations": "One seed per algorithm for initial weight screening; not robustness proof. Later periods already inspected, probabilities historically reconstructed, no blind out-of-sample claim.",
+  "production_promoted": false
+}

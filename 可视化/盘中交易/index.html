@@ -1,0 +1,748 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>盘中交易</title>
+<style>
+:root {
+  --bg: #0d1117; --panel: #161b22; --panel2: #1c2129; --border: #30363d;
+  --text: #e6edf3; --muted: #8b949e; --blue: #2f81f7; --green: #26a69a;
+  --red: #ef5350; --amber: #d29922;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font: 13px/1.5 "Microsoft YaHei", system-ui, sans-serif; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+header { display: flex; align-items: center; gap: 16px; padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+header h1 { font-size: 16px; font-weight: 600; }
+header .status { font-size: 12px; color: var(--muted); }
+header .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--green); margin-right: 6px; }
+header .dot.off { background: var(--red); }
+header .badge { background: var(--red); color: #fff; border-radius: 10px; padding: 1px 8px; font-size: 12px; }
+#instr { padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#instr input { flex: 1; min-width: 260px; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; color: var(--text); padding: 8px 10px; font-size: 26px; }
+#instr button, button { background: var(--blue); color: #fff; border: none; border-radius: 6px; padding: 8px 14px; cursor: pointer; font-size: 13px; }
+#instr button:hover, button:hover { filter: brightness(1.1); }
+button.ghost { background: transparent; border: 1px solid var(--border); color: var(--text); }
+button.danger { background: transparent; border: 1px solid var(--red); color: var(--red); }
+button.confirm-green { background: transparent; border: 1px solid var(--green); color: var(--green); }
+#preview { padding: 8px 16px; background: #161b22; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); min-height: 20px; }
+#preview.ok { color: var(--green); }
+#preview.err { color: var(--red); }
+main { flex: 1; display: grid; grid-template-columns: 320px 1fr 360px; gap: 0; min-height: 0; }
+.col { border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; }
+.col:last-child { border-right: none; }
+.col h2 { font-size: 13px; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
+.rule-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 10px; }
+.rule-card .rule-body { flex: 1; min-width: 0; }
+.rule-card .name { font-weight: 600; }
+.rule-card .meta { font-size: 12px; color: var(--muted); margin: 4px 0; }
+.rule-card .ops { display: flex; gap: 6px; flex-shrink: 0; }
+.rule-card .ops button { padding: 3px 8px; font-size: 12px; }
+.tag { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; margin-left: 6px; }
+.tag.enabled { background: #12261f; color: var(--green); }
+.tag.paused { background: #2d2410; color: var(--amber); }
+.tag.done { background: #2a1c1c; color: var(--muted); }
+/* 自选股池 */
+#watchlist { display: flex; flex-direction: column; gap: 6px; }
+.stock-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; display: flex; align-items: center; gap: 10px; }
+.stock-card .nm { font-size: 13px; color: var(--muted); min-width: 110px; }
+.stock-card .px { font-size: 16px; font-weight: 600; min-width: 70px; text-align: right; }
+.stock-card .chg { font-size: 13px; font-weight: 600; min-width: 76px; text-align: right; }
+.up { color: var(--red); }
+.down { color: var(--green); }
+.stock-card.hit { border-color: var(--amber); box-shadow: 0 0 0 1px var(--amber); }
+.stock-sigs { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 3px; }
+.stock-sig { background: #2d2410; color: var(--amber); border-radius: 4px; padding: 1px 5px; font-size: 11px; }
+.rule-price { float: right; color: var(--muted); font-size: 12px; font-weight: 400; }
+.watch-add { display: flex; gap: 6px; margin-top: 10px; }
+.watch-add input { flex: 1; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; color: var(--text); padding: 6px 8px; font-size: 12px; }
+.watch-search { position: relative; flex: 1; }
+#watchSuggest { position: absolute; top: 100%; left: 0; right: 0; background: var(--panel); border: 1px solid var(--border); border-radius: 6px; max-height: 280px; overflow-y: auto; z-index: 999; }
+.watch-item { padding: 6px 10px; cursor: pointer; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+.watch-item:hover { background: var(--panel2); }
+.watch-item .py { color: var(--muted); margin-left: auto; font-size: 11px; }
+/* QQ 聊天流 */
+#chat { display: flex; flex-direction: column; gap: 8px; }
+.bubble { max-width: 92%; padding: 8px 12px; border-radius: 10px; font-size: 13px; word-break: break-all; }
+@keyframes pendingBlink { 0%, 100% { border-color: var(--amber); box-shadow: 0 0 6px var(--amber); } 50% { border-color: transparent; box-shadow: none; } }
+.pending-blink { animation: pendingBlink 1.2s infinite; }
+.bubble.system { align-self: flex-start; background: var(--panel2); border: 1px solid var(--border); }
+.bubble.user { align-self: flex-end; background: #122b2a; border: 1px solid #1f3d3c; }
+.bubble.user.confirm { background: #12261f; border: 1px solid var(--green); }
+.bubble.user.ignore { background: #2a1c1c; border: 1px solid var(--red); }
+.bubble.order { align-self: flex-start; background: #241a2e; border: 1px solid #3a2a4a; }
+.bubble .time { font-size: 10px; color: var(--muted); margin-top: 4px; }
+.bubble .act { margin-top: 8px; display: flex; gap: 6px; }
+.bubble .act button { padding: 4px 10px; font-size: 12px; }
+.empty { color: var(--muted); text-align: center; padding: 20px 0; font-size: 12px; }
+.sig-stats { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+.sig-tag { background: #12261f; color: var(--green); border-radius: 4px; padding: 2px 6px; font-size: 11px; }
+.sig-row { display: flex; gap: 8px; font-size: 12px; padding: 3px 0; border-bottom: 1px solid var(--border); }
+.sig-row .nm { color: var(--text); min-width: 64px; }
+.sig-row .lb { color: var(--green); flex: 1; }
+.sig-row .tm { color: var(--muted); }
+.modal { position: fixed; inset: 0; background: rgba(0,0,0,0.6); display: flex; align-items: center; justify-content: center; z-index: 999; }
+.modal-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 18px; width: 880px; max-width: 94vw; }
+.modal-title { font-size: 28px; font-weight: 600; margin-bottom: 10px; color: var(--amber); }
+.modal-q { font-size: 26px; margin: 6px 0; line-height: 1.5; }
+.modal-box input { width: 100%; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; color: var(--text); padding: 8px 10px; margin: 8px 0; font-size: 26px; }
+.modal-ops { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; }
+.discuss { background: #1c2330; border: 1px solid #2f3a52; border-radius: 8px; padding: 10px 12px; font-size: 13px; line-height: 1.6; white-space: pre-wrap; }
+#dialogMessages { max-height: 320px; overflow-y: auto; margin-bottom: 8px; }
+.dialog-msg { padding: 5px 0; font-size: 26px; line-height: 1.5; white-space: pre-wrap; }
+.dialog-msg.user { color: var(--muted); }
+.dialog-msg.user::before { content: "你："; color: var(--blue); }
+.dialog-msg.ds { color: var(--text); }
+.dialog-msg.ds::before { content: "助手："; color: var(--amber); }
+.dialog-msg.q { color: var(--amber); }
+.dialog-msg.q::before { content: "？"; color: var(--amber); }
+#accountBody { max-height: 560px; overflow-y: auto; }
+.acct-cash { font-size: 20px; margin-bottom: 4px; }
+.acct-cash small { color: var(--muted); font-size: 13px; }
+.acct-sec { margin: 14px 0 6px; font-size: 16px; font-weight: 600; color: var(--amber); }
+.acct-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.acct-table th, .acct-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+.acct-table th { color: var(--muted); font-weight: 400; }
+.acct-table .num { text-align: right; }
+.acct-empty { color: var(--muted); font-size: 13px; padding: 4px 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>盘中交易</h1>
+  <span class="status"><span class="dot" id="pollDot"></span><span id="pollText">连接中…</span></span>
+  <span class="status">规则 <b id="ruleCount">0</b></span>
+  <span class="status">待确认 <b class="badge" id="pendingCount">0</b></span>
+  <button id="recordsBtn" class="ghost" style="margin-left:auto">交易记录</button>
+  <button id="cancelBtn" class="danger">撤单</button>
+  <button id="accountBtn" class="ghost">账户详情</button>
+</header>
+
+<div id="instr">
+  <input id="cmd" placeholder="例如：安记食品大涨超过10%的时候考虑买入5%仓位" />
+  <button id="parseBtn">解析指令</button>
+</div>
+<div id="preview"></div>
+
+<main>
+  <div class="col" id="watchCol">
+    <h2>自选股池</h2>
+    <div class="watch-add">
+      <div class="watch-search">
+        <input id="watchInput" placeholder="代码/名称/拼音，如 600519 / 茅台 / GZMT" />
+        <div id="watchSuggest"></div>
+      </div>
+      <button id="watchAddBtn" class="ghost">添加</button>
+    </div>
+    <div id="watchlist"></div>
+  </div>
+
+  <div class="col" id="rulesCol">
+    <h2>规则 / 条件单</h2>
+    <div id="rules"><div class="empty">暂无规则，先在上方说一句指令</div></div>
+  </div>
+
+  <div class="col" id="chatCol">
+    <h2>触发与确认</h2>
+    <div id="chat"><div class="empty">触发消息会像聊天一样出现在这里</div></div>
+  </div>
+</main>
+
+<div id="dialogModal" class="modal" style="display:none">
+  <div class="modal-box">
+    <div class="modal-title" id="dialogTitle">对话</div>
+    <div id="dialogMessages"></div>
+    <input id="dialogInput" placeholder="在这里补充或继续讨论…" />
+    <div class="modal-ops">
+      <button id="dialogSend">发送</button>
+      <button id="modeReview" class="confirm-green" style="display:none">审核执行（触发后确认）</button>
+      <button id="modeAuto" class="danger" style="display:none">无条件执行（自动下单）</button>
+      <button id="dialogClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="accountModal" class="modal" style="display:none">
+  <div class="modal-box" style="width:760px">
+    <div class="modal-title">账户详情</div>
+    <div id="accountBody"></div>
+    <div class="modal-ops">
+      <button id="accountClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="recordsModal" class="modal" style="display:none">
+  <div class="modal-box" style="width:860px">
+    <div class="modal-title">交易记录</div>
+    <div id="recordsBody"></div>
+    <div class="modal-ops">
+      <button id="recordsRefresh" class="ghost">刷新</button>
+      <button id="recordsClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
+
+<div id="cancelModal" class="modal" style="display:none">
+  <div class="modal-box" style="width:560px">
+    <div class="modal-title">撤单</div>
+    <div id="cancelBody"></div>
+    <div class="modal-ops">
+      <button id="cancelConfirm" class="danger">全部撤单</button>
+      <button id="cancelClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const API = location.protocol.startsWith("http") ? location.origin : "http://127.0.0.1:8092";
+let pendingAlerts = [];   // 待确认项（用于在气泡下挂按钮）
+let watchCodes = ["000001.SZ", "600519.SH", "603696.SH"];
+
+async function j(method, path, body) {
+  const opt = { method, headers: { "Content-Type": "application/json" } };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  const r = await fetch(API + path, opt);
+  return r.json();
+}
+
+// ---- 指令解析（三态：trade / clarify / discuss，支持多轮对话）----
+let conversation = [];  // 全局对话历史 [{role, content}]
+
+async function doParse(instruction, history) {
+  const pv = document.getElementById("preview");
+  pv.textContent = "解析中…"; pv.className = "";
+  const res = await j("POST", "/api/rule/parse", { instruction, history });
+
+  if (res.is_discussion) {
+    // 讨论/咨询：弹窗对话，展示回复
+    conversation = (history || []).concat([
+      { role: "user", content: instruction },
+      { role: "assistant", content: res.reply || "" },
+    ]);
+    openDialog(res.reply || "", "讨论");
+  } else if (res.need_clarification) {
+    // 信息不足：弹窗澄清
+    conversation = (history || []).concat([
+      { role: "user", content: instruction },
+      { role: "assistant", content: "需要澄清：" + (res.questions || []).join("；") },
+    ]);
+    openDialog((res.questions || []).map(q => "• " + q).join("\n"), "需要补充信息");
+  } else if (res.ok) {
+    // 明确交易：弹窗选择执行方式（无条件执行 / 审核执行）
+    conversation = [];
+    if (res.rules && res.rules.length) {
+      showBatchModeDialog(instruction, res.rules);
+    } else {
+      showModeDialog(instruction, res.rule);
+    }
+  } else {
+    // 解析失败：用弹窗提示
+    showError("解析失败：" + (res.errors || []).join("；"));
+  }
+}
+
+document.getElementById("parseBtn").onclick = () => {
+  const cmd = document.getElementById("cmd").value.trim();
+  const pv = document.getElementById("preview");
+  if (!cmd) { pv.textContent = "请输入指令"; pv.className = "err"; return; }
+  doParse(cmd, conversation);
+};
+
+// ---- 对话弹窗（讨论 + 澄清共用）----
+function resetDialog() {
+  document.getElementById("dialogInput").style.display = "";
+  document.getElementById("dialogSend").style.display = "";
+  document.getElementById("modeReview").style.display = "none";
+  document.getElementById("modeAuto").style.display = "none";
+}
+
+function openDialog(message, title) {
+  resetDialog();
+  const modal = document.getElementById("dialogModal");
+  document.getElementById("dialogTitle").textContent = title || "对话";
+  document.getElementById("dialogMessages").innerHTML =
+    `<div class="dialog-msg ds">${esc(message)}</div>`;
+  document.getElementById("dialogInput").value = "";
+  modal.style.display = "flex";
+  document.getElementById("dialogInput").focus();
+}
+
+// 执行方式选择弹窗（DS 解析成交易后）
+function showModeDialog(instruction, rule) {
+  resetDialog();
+  const modal = document.getElementById("dialogModal");
+  document.getElementById("dialogTitle").textContent = "选择执行方式";
+  const name = rule.stock || rule.stock_code || "";
+  document.getElementById("dialogMessages").innerHTML =
+    `<div class="dialog-msg ds">${esc(name)} <span style="color:var(--muted)">${esc(rule.stock_code || "")}</span><br>${condText(rule.conditions)} → ${actionText(rule)}</div>`;
+  document.getElementById("dialogInput").style.display = "none";
+  document.getElementById("dialogSend").style.display = "none";
+  document.getElementById("modeReview").style.display = "";
+  document.getElementById("modeAuto").style.display = "";
+  modal.dataset.instruction = instruction;
+  modal.dataset.rules = "";
+  modal.dataset.rule = JSON.stringify(rule);
+  modal.style.display = "flex";
+}
+
+// 多股票批量：一条指令解析出多条规则
+function showBatchModeDialog(instruction, rules) {
+  resetDialog();
+  const modal = document.getElementById("dialogModal");
+  document.getElementById("dialogTitle").textContent = `选择执行方式（共 ${rules.length} 条规则）`;
+  const lines = rules.map(r =>
+    `${esc(r.rule.stock || r.stock_code)} <span style="color:var(--muted)">${esc(r.stock_code || "")}</span> · ${condText(r.rule.conditions)} → ${actionText(r.rule)}`
+  ).join("<br>");
+  document.getElementById("dialogMessages").innerHTML = `<div class="dialog-msg ds">${lines}</div>`;
+  document.getElementById("dialogInput").style.display = "none";
+  document.getElementById("dialogSend").style.display = "none";
+  document.getElementById("modeReview").style.display = "";
+  document.getElementById("modeAuto").style.display = "";
+  modal.dataset.instruction = instruction;
+  modal.dataset.rule = "";
+  modal.dataset.rules = JSON.stringify(rules.map(r => r.rule));
+  modal.style.display = "flex";
+}
+
+async function commitRule(mode) {
+  const modal = document.getElementById("dialogModal");
+  const instruction = modal.dataset.instruction;
+  const rulesJson = modal.dataset.rules;
+  if (rulesJson) {
+    const rules = JSON.parse(rulesJson);
+    for (const rule of rules) {
+      rule.execution_mode = mode;
+      await j("POST", "/api/rule", { raw_text: instruction, rule });
+    }
+    document.getElementById("preview").textContent = `已生效 ${rules.length} 条规则，等待盘中触发…`;
+  } else {
+    const rule = JSON.parse(modal.dataset.rule || "{}");
+    rule.execution_mode = mode;
+    await j("POST", "/api/rule", { raw_text: instruction, rule });
+    document.getElementById("preview").textContent = "已生效，等待盘中触发…";
+  }
+  closeDialog();
+  resetDialog();
+  document.getElementById("preview").className = "";
+  document.getElementById("cmd").value = "";
+  refresh();
+}
+
+document.getElementById("modeReview").onclick = () => commitRule("review");
+document.getElementById("modeAuto").onclick = () => commitRule("auto");
+
+function closeDialog() {
+  document.getElementById("dialogModal").style.display = "none";
+}
+
+// 错误提示弹窗（解析失败等）
+function showError(message) {
+  resetDialog();
+  const modal = document.getElementById("dialogModal");
+  document.getElementById("dialogTitle").textContent = "提示";
+  document.getElementById("dialogMessages").innerHTML =
+    `<div class="dialog-msg ds">${esc(message)}</div>`;
+  document.getElementById("dialogInput").style.display = "none";
+  document.getElementById("dialogSend").style.display = "none";
+  modal.style.display = "flex";
+}
+
+// ---- 账户详情弹窗 ----
+document.getElementById("accountBtn").onclick = async () => {
+  const res = await j("GET", "/api/account");
+  const positions = res.positions || [];
+  const trades = res.trades || [];
+  const openOrders = res.open_orders || [];
+  const fmt = (n) => Number(n ?? 0).toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  const fmt2 = (n) => Number(n ?? 0).toFixed(2);
+  const pnlSign = (v) => (Number(v ?? 0) >= 0 ? "+" : "");
+
+  // 资产概览：现金 + 证券 + 总资产 + 浮盈亏
+  let html = `<div class="acct-cash">
+    现金资产 <b>${fmt(res.cash_asset)}</b> 元
+    &nbsp;·&nbsp; 证券资产 <b>${fmt(res.securities_asset)}</b> 元
+    &nbsp;·&nbsp; 总资产 <b>${fmt(res.total_asset)}</b> 元
+    &nbsp;·&nbsp; 浮盈亏 <b class="${res.total_pnl >= 0 ? 'up' : 'down'}">${pnlSign(res.total_pnl)}${fmt(res.total_pnl)}</b> 元
+  </div>`;
+
+  // 持仓
+  html += `<div class="acct-sec">持仓（${positions.length}）</div>`;
+  if (positions.length) {
+    html += `<table class="acct-table"><tr>
+      <th>代码</th><th>名称</th><th class="num">持仓</th><th class="num">可卖</th>
+      <th class="num">成本价</th><th class="num">现价</th><th class="num">市值</th><th class="num">浮盈亏</th>
+    </tr>`;
+    positions.forEach(p => {
+      const pnlCls = (p.pnl ?? 0) >= 0 ? "up" : "down";
+      html += `<tr>
+        <td>${p.stock_code}</td><td>${esc(p.name || "")}</td>
+        <td class="num">${fmt(p.shares)}</td><td class="num">${fmt(p.available_shares)}</td>
+        <td class="num">${fmt2(p.avg_cost)}</td>
+        <td class="num">${p.last_price == null ? "--" : fmt2(p.last_price)}</td>
+        <td class="num">${fmt(p.market_value)}</td>
+        <td class="num ${pnlCls}">${pnlSign(p.pnl)}${fmt(p.pnl)}（${fmt2(p.pnl_pct)}%）</td>
+      </tr>`;
+    });
+    html += `</table>`;
+  } else {
+    html += `<div class="acct-empty">暂无持仓</div>`;
+  }
+
+  // 委托记录（成功的成交）
+  html += `<div class="acct-sec">委托记录（${trades.length}）</div>`;
+  if (trades.length) {
+    html += `<table class="acct-table"><tr>
+      <th>代码</th><th>方向</th><th class="num">数量</th><th class="num">价格</th><th class="num">金额</th><th>时间</th>
+    </tr>`;
+    trades.forEach(t => {
+      const side = t.side === "buy" ? "买入" : "卖出";
+      html += `<tr>
+        <td>${t.stock_code}</td><td>${side}</td>
+        <td class="num">${fmt(t.shares)}</td><td class="num">${fmt2(t.price)}</td>
+        <td class="num">${fmt(t.amount)}</td><td>${(t.created_at || "").slice(11, 19)}</td>
+      </tr>`;
+    });
+    html += `</table>`;
+  } else {
+    html += `<div class="acct-empty">暂无成交</div>`;
+  }
+
+  // 挂单（未成交）
+  html += `<div class="acct-sec">挂单（${openOrders.length}）</div>`;
+  if (openOrders.length) {
+    html += `<table class="acct-table"><tr><th>代码</th><th>方向</th><th class="num">数量</th><th class="num">委托价</th><th>状态</th></tr>`;
+    openOrders.forEach(o => {
+      const side = o.side === "buy" ? "买入" : "卖出";
+      const status = { submitted: "已提交", partial: "部分成交" }[o.status] || o.status;
+      html += `<tr><td>${o.stock_code}</td><td>${side}</td><td class="num">${fmt(o.shares)}</td>`
+        + `<td class="num">${fmt2(o.price)}</td><td>${status}</td></tr>`;
+    });
+    html += `</table>`;
+  } else {
+    html += `<div class="acct-empty">暂无挂单</div>`;
+  }
+
+  document.getElementById("accountBody").innerHTML = html;
+  document.getElementById("accountModal").style.display = "flex";
+};
+
+document.getElementById("accountClose").onclick = () => {
+  document.getElementById("accountModal").style.display = "none";
+};
+
+// ---- 交易记录弹窗 ----
+async function showRecords() {
+  const res = await j("GET", "/api/trades?limit=200");
+  const trades = res.trades || [];
+  const fmt = (n) => Number(n ?? 0).toLocaleString("zh-CN", { maximumFractionDigits: 0 });
+  let html = "";
+  if (!trades.length) {
+    html = '<div class="acct-empty">暂无交易记录</div>';
+  } else {
+    html = `<table class="acct-table"><tr>
+      <th>时间</th><th>代码</th><th>方向</th><th class="num">数量</th>
+      <th class="num">价格</th><th class="num">金额</th><th>来源</th></tr>`;
+    trades.forEach(t => {
+      const side = t.side === "buy" ? "买入" : "卖出";
+      const sideCls = t.side === "buy" ? "up" : "down";
+      const src = t.source === "gui" ? "实盘(GUI)" : (t.simulated ? "模拟" : "实盘");
+      html += `<tr>
+        <td>${(t.created_at || "").slice(5, 19)}</td>
+        <td>${t.stock_code}</td>
+        <td class="${sideCls}">${side}</td>
+        <td class="num">${fmt(t.shares)}</td>
+        <td class="num">${Number(t.price ?? 0).toFixed(2)}</td>
+        <td class="num">${fmt(t.amount)}</td>
+        <td>${src}</td>
+      </tr>`;
+    });
+    html += `</table>`;
+  }
+  document.getElementById("recordsBody").innerHTML = html;
+  document.getElementById("recordsModal").style.display = "flex";
+}
+document.getElementById("recordsBtn").onclick = showRecords;
+document.getElementById("recordsRefresh").onclick = showRecords;
+document.getElementById("recordsClose").onclick = () => {
+  document.getElementById("recordsModal").style.display = "none";
+};
+
+// ---- 撤单弹窗 ----
+document.getElementById("cancelBtn").onclick = async () => {
+  const box = document.getElementById("cancelBody");
+  box.innerHTML = '<div class="acct-empty">正在读取券商未成交委托…（约 20 秒）</div>';
+  document.getElementById("cancelModal").style.display = "flex";
+  try {
+    const res = await j("GET", "/api/broker/orders");
+    box.innerHTML = `<div class="acct-cash">${esc(res.hint || res.error || "读取失败")}</div>`;
+  } catch (e) {
+    box.innerHTML = '<div class="acct-empty">读取失败</div>';
+  }
+};
+
+document.getElementById("cancelConfirm").onclick = async () => {
+  const box = document.getElementById("cancelBody");
+  box.innerHTML = '<div class="acct-empty">正在撤单…（约 40 秒，请勿操作券商软件）</div>';
+  try {
+    const res = await j("POST", "/api/broker/cancel");
+    const txt = res.judge || res.message || res.error || JSON.stringify(res);
+    box.innerHTML = `<div class="acct-cash">${esc(txt)}</div>`;
+  } catch (e) {
+    box.innerHTML = '<div class="acct-empty">撤单失败</div>';
+  }
+  refresh();
+};
+
+document.getElementById("cancelClose").onclick = () => {
+  document.getElementById("cancelModal").style.display = "none";
+};
+
+
+document.getElementById("dialogSend").onclick = () => {
+  const answer = document.getElementById("dialogInput").value.trim();
+  if (!answer) return;
+  const msgBox = document.getElementById("dialogMessages");
+  msgBox.insertAdjacentHTML("beforeend", `<div class="dialog-msg user">${esc(answer)}</div>`);
+  msgBox.scrollTop = msgBox.scrollHeight;
+  document.getElementById("dialogInput").value = "";
+  doParse(answer, conversation);
+};
+
+document.getElementById("dialogClose").onclick = () => {
+  closeDialog();
+  document.getElementById("preview").textContent = "";
+  conversation = [];
+};
+
+document.getElementById("dialogInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("dialogSend").click();
+  }
+});
+
+function condText(conds) {
+  return conds.map(c => c.metric + " " + c.op + " " + c.value).join(" 且 ");
+}
+function actionText(r) {
+  const map = { buy: "买入", sell: "卖出", add: "加仓", reduce: "减仓", clear: "清仓" };
+  const pos = r.position_pct ? r.position_pct + "%" : (r.amount ? r.amount + "元" : (r.shares ? r.shares + "股" : ""));
+  return (map[r.action] || r.action) + " " + pos;
+}
+
+// ---- 规则列表 ----
+async function renderRules() {
+  const res = await j("GET", "/api/rules");
+  const box = document.getElementById("rules");
+  const rules = res.rules || [];
+  document.getElementById("ruleCount").textContent = rules.length;
+  if (!rules.length) { box.innerHTML = '<div class="empty">暂无规则</div>'; return; }
+  // 拉规则标的的实时价
+  const codes = [...new Set(rules.map(r => r.stock_code).filter(Boolean))];
+  const quotesMap = {};
+  if (codes.length) {
+    const qres = await j("POST", "/api/quotes", { codes });
+    (qres.quotes || []).forEach(q => quotesMap[q.htsc_code] = q);
+  }
+  box.innerHTML = rules.map(r => {
+    const q = quotesMap[r.stock_code];
+    const priceTxt = q ? `${q.last_price ?? "--"} · ${q.change_pct == null ? "--" : (q.change_pct >= 0 ? "+" : "") + q.change_pct.toFixed(2) + "%"}` : "--";
+    return `<div class="rule-card">
+      <div class="rule-body">
+        <div class="name">${r.stock_name || r.stock_code}<span class="rule-price">${priceTxt}</span><span class="tag ${r.status}">${r.status}</span></div>
+        <div class="meta">${r.raw_text}</div>
+        <div class="meta">${actionText(r.rule)}${r.execution_mode === "auto" ? " · <b>无条件执行</b>" : " · 审核执行"}${r.triggered_day ? " · 已触发(" + r.triggered_day + ")" : ""}</div>
+      </div>
+      <div class="ops">
+        <button class="ghost" onclick="toggleRule('${r.id}','${r.status}')">${r.status === "enabled" ? "暂停" : "启用"}</button>
+        <button class="danger" onclick="delRule('${r.id}')">删除</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+async function toggleRule(id, status) {
+  await j("POST", `/api/rule/${id}/toggle`, { status: status === "enabled" ? "paused" : "enabled" });
+  refresh();
+}
+async function delRule(id) {
+  await j("DELETE", `/api/rule/${id}`);
+  refresh();
+}
+
+// ---- 自选股池 ----
+async function renderWatch() {
+  const [quotesRes, sigRes] = await Promise.all([
+    j("POST", "/api/quotes", { codes: watchCodes }),
+    j("GET", "/api/signals/summary"),
+  ]);
+  const quotes = quotesRes.quotes || [];
+  const sigByCode = {};
+  (sigRes.latest || []).forEach(s => {
+    (sigByCode[s.htsc_code] = sigByCode[s.htsc_code] || []).push(s.signal_label);
+  });
+  const hitSet = new Set(pendingAlerts.map(a => a.stock_code));
+  const box = document.getElementById("watchlist");
+  if (!quotes.length) { box.innerHTML = '<div class="empty">无行情数据</div>'; return; }
+  box.innerHTML = quotes.map(q => {
+    const up = (q.change_pct || 0) >= 0;
+    const cls = up ? "up" : "down";
+    const sigs = (sigByCode[q.htsc_code] || []).slice(0, 3);
+    const sigText = sigs.map(s => `<span class="stock-sig">${esc(s)}</span>`).join("");
+    return `<div class="stock-card ${hitSet.has(q.htsc_code) ? "hit" : ""}">
+      <div class="nm">${q.name} ${q.htsc_code}</div>
+      <div class="px">${q.last_price ?? "--"}</div>
+      <div class="chg ${cls}">${q.change_pct == null ? "--" : (up ? "+" : "") + q.change_pct.toFixed(2) + "%"}</div>
+      <div class="stock-sigs">${sigText}</div>
+    </div>`;
+  }).join("");
+}
+// watchInput 关键词筛选（代码/名称/拼音）
+let watchSuggestTimer = null;
+document.getElementById("watchInput").addEventListener("input", (e) => {
+  clearTimeout(watchSuggestTimer);
+  const q = e.target.value.trim();
+  const box = document.getElementById("watchSuggest");
+  if (!q) { box.innerHTML = ""; return; }
+  watchSuggestTimer = setTimeout(async () => {
+    try {
+      const res = await j("GET", `/api/search?q=${encodeURIComponent(q)}`);
+      const results = res.results || [];
+      if (!results.length) { box.innerHTML = '<div class="watch-item">无匹配</div>'; return; }
+      box.innerHTML = results.map(r =>
+        `<div class="watch-item" onclick="pickWatch('${r.htsc_code}')">
+          <span>${r.htsc_code}</span><span>${esc(r.name)}</span><span class="py">${r.pinyin_initials || ""}</span>
+        </div>`).join("");
+    } catch (err) { box.innerHTML = ""; }
+  }, 200);
+});
+
+function pickWatch(code) {
+  if (!watchCodes.includes(code)) watchCodes.push(code);
+  document.getElementById("watchInput").value = "";
+  document.getElementById("watchSuggest").innerHTML = "";
+  renderWatch();
+}
+
+document.getElementById("watchAddBtn").onclick = () => {
+  const v = document.getElementById("watchInput").value.trim().toUpperCase();
+  if (v && !watchCodes.includes(v)) watchCodes.push(v);
+  document.getElementById("watchInput").value = "";
+  document.getElementById("watchSuggest").innerHTML = "";
+  renderWatch();
+};
+
+// ---- 聊天流 ----
+async function renderChat() {
+  const res = await j("GET", "/api/chat");
+  const events = res.events || [];
+  const box = document.getElementById("chat");
+  if (!events.length) { box.innerHTML = '<div class="empty">触发消息会像聊天一样出现在这里</div>'; return; }
+  const pendingByMsg = {};
+  pendingAlerts.forEach(a => pendingByMsg[a.message] = a);
+  // 分组：未处理（pending）vs 已处理
+  const pendingEvents = [];
+  const doneEvents = [];
+  events.forEach(e => {
+    if (e.type === "system" && pendingByMsg[e.content]) pendingEvents.push(e);
+    else doneEvents.push(e);
+  });
+  function bubble(e) {
+    const tip = e.raw_text ? `title="${esc('原始指令：' + e.raw_text)}"` : "";
+    const pending = e.type === "system" ? pendingByMsg[e.content] : null;
+    if (pending) {
+      return `<div class="bubble system pending-blink" ${tip}>
+        <div>${esc(e.content)}</div>
+        <div class="act">
+          <button onclick="resolve('${pending.id}','confirmed')">确认</button>
+          <button class="ghost" onclick="resolve('${pending.id}','ignored')">忽略</button>
+        </div>
+        <div class="time">${(e.created_at || "").slice(11, 19)}</div>
+      </div>`;
+    }
+    let cls = e.type;
+    if (e.type === "user") {
+      if (e.content.includes("已确认")) cls = "user confirm";
+      else if (e.content.includes("已忽略")) cls = "user ignore";
+    }
+    return `<div class="bubble ${cls}" ${tip}>
+      <div>${esc(e.content)}</div>
+      <div class="time">${(e.created_at || "").slice(11, 19)}</div>
+    </div>`;
+  }
+  // 未处理排最上（新的在上），已处理排下面（新的在上）
+  box.innerHTML = pendingEvents.slice().reverse().map(bubble).join("")
+                + doneEvents.slice().reverse().map(bubble).join("");
+}
+async function resolve(id, status) {
+  await j("POST", `/api/alert/${id}/resolve`, { status });
+  refresh();
+}
+function esc(s) {
+  return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+// ---- 轮询 ----
+async function refresh() {
+  try {
+    const [status, alertsRes] = await Promise.all([
+      j("GET", "/api/status"),
+      j("GET", "/api/alerts?status=pending"),
+    ]);
+    pendingAlerts = alertsRes.alerts || [];
+    document.getElementById("pendingCount").textContent = pendingAlerts.length;
+    const dot = document.getElementById("pollDot");
+    const txt = document.getElementById("pollText");
+    if (status.polling) { dot.className = "dot"; txt.textContent = "轮询中 · " + status.last_poll_at; }
+    else { dot.className = "dot off"; txt.textContent = "已停止"; }
+    await Promise.all([renderRules(), renderWatch(), renderChat()]);
+  } catch (e) {
+    document.getElementById("pollDot").className = "dot off";
+    document.getElementById("pollText").textContent = "服务未连接";
+  }
+}
+
+// Enter 触发「解析指令」
+document.getElementById("cmd").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("parseBtn").click();
+  }
+});
+
+// 全局快捷键：ESC 关闭弹窗；←审核执行 / →无条件执行；Ctrl+F 聚焦指令框
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeDialog();
+    document.getElementById("accountModal").style.display = "none";
+    document.getElementById("recordsModal").style.display = "none";
+    document.getElementById("cancelModal").style.display = "none";
+    return;
+  }
+  // 模式选择弹窗打开时：左键=审核执行，右键=无条件执行
+  const modeAuto = document.getElementById("modeAuto");
+  if (modeAuto && modeAuto.style.display !== "none") {
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      commitRule("review");
+      return;
+    }
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      commitRule("auto");
+      return;
+    }
+  }
+  if (e.key === "f" && (e.ctrlKey || e.metaKey)) {
+    e.preventDefault();
+    const box = document.getElementById("cmd");
+    box.focus();
+    box.select();
+  }
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

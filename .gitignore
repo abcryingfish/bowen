@@ -66,3 +66,7 @@ neo4j_local/logs/
 neo4j_local/run/
 neo4j_local/backups/
 neo4j_local/import/
+
+# Local MLflow experiment artifacts and an empty shell-generated scratch file.
+/mlruns/
+/([{]tag
