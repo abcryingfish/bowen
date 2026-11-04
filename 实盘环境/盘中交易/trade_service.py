@@ -314,6 +314,11 @@ class TradeEngine:
         if not a or a.get("error"):
             return {"ok": False, "error": (a or {}).get("error", "读取失败")}
 
+        positions = a.get("positions") or []
+        has_funds_data = any(a.get(key) is not None for key in ("total_asset", "available", "cash"))
+        if not positions and not has_funds_data:
+            return {"ok": False, "error": "未识别到账户资金或持仓，未更新本地账户"}
+
         cash = a.get("available")
         if cash is None:
             cash = a.get("cash")
@@ -323,7 +328,7 @@ class TradeEngine:
         from rule_schema import resolve_stock
         broker_codes: set[str] = set()
         n = 0
-        for p in a.get("positions", []):
+        for p in positions:
             code = str(p.get("code") or "")
             if not code.isdigit() or len(code) != 6:
                 continue
@@ -600,8 +605,9 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/signals" and self.command == "GET":
             code = qs.get("code", [""])[0]
-            days = int(qs.get("days", ["30"])[0])
-            self._json(200, {"signals": signal_reader.signals_for_code(code, days)})
+            # The GUI trade page is intentionally limited to signals from today.
+            # Ignore the legacy `days` query parameter instead of exposing history.
+            self._json(200, {"signals": signal_reader.signals_for_code(code)})
             return
 
         if path == "/api/search" and self.command == "GET":
@@ -682,6 +688,7 @@ def backup_db_once() -> None:
 
 def main() -> int:
     import os
+    print(f"[服务启动] {time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} port={PORT}", flush=True)
     backup_db_once()
     store = TradeStore()
     # 初始化默认账户（占位：QMT 通道、初始资金 100 万，后续可改）
@@ -712,11 +719,12 @@ def main() -> int:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        pass
+        print(f"[服务中断] {time.strftime('%Y-%m-%d %H:%M:%S')} 收到 KeyboardInterrupt（控制台中断）", flush=True)
     finally:
         engine.stop()
         store.close()
         server.server_close()
+        print(f"[服务结束] {time.strftime('%Y-%m-%d %H:%M:%S')} 清理完成", flush=True)
     return 0
 
 

@@ -67,7 +67,7 @@
 
 ## 市场 PE 曲线导出
 
-`生成市场PE曲线.py --output-dir <输出目录>` 只读现有估值表及股票日线，导出每日 `market_pe_daily.parquet`、PE 与 Earnings on Price 曲线 HTML/PNG 和 UTF-8 `口径与核验.json`。使用实际字段 `total_market_val`、`net_profit_parent_ttm`，不依赖上表历史字段名 `pettm`。市值加权平均 PE 为盈利股 `sum(M * (M/E))/sum(M)`；Earnings on Price（E/P）为 `sum(E)/sum(M)`，另给含亏损及仅盈利股两条 E/P 曲线。缺失利润不填零，合计利润非正时 PE 留空。覆盖率仅针对本地沪深 A 股库，不保证历史退市股或北交所覆盖；2010 年 TTM 缺失、2011 年预热不完整，建议主要使用 2012 年起数据。验证：`.venv\Scripts\python.exe -m pytest 工具/test_market_pe_curve.py -q`。
+`生成市场PE曲线.py --output-dir <输出目录>` 只读现有估值表及股票日线，导出每日 `market_pe_daily.parquet`、PE 与 Earnings on Price 曲线 HTML/PNG 和 UTF-8 `口径与核验.json`；加 `--data-only` 可跳过离线图表，只导出 Parquet 和口径元数据。使用实际字段 `total_market_val`、`net_profit_parent_ttm`，不依赖上表历史字段名 `pettm`。市值加权平均 PE 为盈利股 `sum(M * (M/E))/sum(M)`；全市场 Earnings on Price（E/P）为 `sum(E)/sum(M)`，曲线包含亏损股，不绘制仅盈利股 E/P 曲线。缺失利润不填零，合计利润非正时 PE 留空。覆盖率仅针对本地沪深 A 股库，不保证历史退市股或北交所覆盖；2010 年 TTM 缺失、2011 年预热不完整，建议主要使用 2012 年起数据。量化模型页读取项目根 `outputs/market_earnings_yield_current/market_pe_daily.parquet`；刷新本地数据：`.venv\Scripts\python.exe 工具\生成市场PE曲线.py --output-dir outputs\market_earnings_yield_current --data-only`。验证：`.venv\Scripts\python.exe -m pytest 工具/test_market_pe_curve.py -q`。
 
 ## Downstream consumers (do not break paths silently)
 

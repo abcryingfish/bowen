@@ -42,7 +42,19 @@ $env:DEEPSEEK_API_KEY = "sk-..."
 ```
 
 浏览器打开 **http://127.0.0.1:8092/**（服务同时 serve 前端页面 + API + 轮询）。
-或运行 `可视化\start_all.bat` 一次性启动 API(8000) + Web(8086) + 盘中交易(8092)。
+或运行 `可视化\start_all.bat` 一次性启动 API(8000) + Web(8086) + GUI 真实交易(8093)。
+
+### 8093 退出排查
+
+`可视化/start_intraday_gui.bat` 启动 GUI 交易服务，交易时段只限制规则轮询，不会在收盘时关闭 HTTP 页面。
+自 2026-10-27 起，通过此启动器运行时，标准输出、错误堆栈及可捕获的底层崩溃信息实时写入
+`D:\database\intraday_trade\runtime_logs\gui_8093_启动时间_随机数.log`（UTF-8，每次启动独立一份；跨天运行沿用该文件）。
+控制台显示日志路径；服务日志记录启动 PID、控制台中断和清理完成，启动器记录开始/退出时间及进程退出码。
+可用环境变量 `TRADE_LOG_DIR` 指定日志目录；无法创建日志则提示并停止启动。未增加定时停止或自动重启，也不改变交易规则。
+
+此功能从下一次使用启动器启动时生效，不能补回以前的退出原因。直接运行 `trade_service.py` 仍向终端输出。
+若整个命令窗口被关闭、进程树被强制结束或断电，可能没有最后的退出记录；单凭缺少 `[EXIT]` 不能确定原因。
+非零退出码也需结合堆栈与系统日志判断，不能直接认定为某一种故障。历史日志暂不自动清理。
 
 ## 文件
 
@@ -55,7 +67,7 @@ $env:DEEPSEEK_API_KEY = "sk-..."
 | `trade_store.py` | SQLite 存储：rules / alerts / chat_events（`D:\database\intraday_trade\trade.db`） |
 | `order_executor.py` | 可插拔下单执行器：SimulatedExecutor（模拟）/ QmtApiExecutor（真实）/ GuiAutoExecutor（预留） |
 | `trade_service.py` | HTTP 服务（8092）+ 每 3 秒轮询 + 静态页面 |
-| `signal_reader.py` | 读取用户自有信号源（当天 signal_hits.sqlite + 历史 每日信号log） |
+| `signal_reader.py` | 只读本机当天 `signal_hits.sqlite` 信号；不读取跨日历史 |
 | `test_*.py` | 5 个测试套件 |
 
 前端：`可视化/盘中交易/index.html`（三栏：指令输入 / 规则列表 + 自选股池 / QQ 聊天流）。
@@ -76,8 +88,8 @@ $env:DEEPSEEK_API_KEY = "sk-..."
 | POST | `/api/quotes` | 自选股实时价（`{codes:[...]}`） |
 | GET | `/api/positions` | 当前持仓（本地维护，模拟/真实成交后更新） |
 | GET | `/api/trades` | 成交记录（含模拟标记） |
-| GET | `/api/signals/summary` | 当天信号概览（总数、按类型统计、最新若干条） |
-| GET | `/api/signals?code=&days=` | 某股票的信号（当天+历史，去重） |
+| GET | `/api/signals/summary` | 本机当天信号概览（总数、按类型统计及全部当日明细，最新优先） |
+| GET | `/api/signals?code=&days=` | 某股票本机当天的信号；`days` 仅为兼容旧请求，不读取跨日数据 |
 
 ## 规则 JSON 契约（DS 输出 / 手动加规则）
 

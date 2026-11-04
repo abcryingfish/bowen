@@ -1,21 +1,17 @@
 # -*- coding: utf-8 -*-
-"""读取用户自有信号源。
+"""只读取用户本机当天信号源。
 
-- 当天信号：D:/database/intraday_signal_web/signal_hits.sqlite（first_hits 表）
-- 历史信号：实盘环境/每日信号log/每日信号_YYYY-MM-DD.log（JSON 行）
-
-信号字段：trading_day / htsc_code / signal_name / signal_time / source_tick_ts / last_price
-（log 另有 signal_label 中文名、signal_value 信号值）
+数据来自 D:/database/intraday_signal_web/signal_hits.sqlite 的 first_hits 表；
+本模块不读取每日历史日志，也不允许按其他日期查询。
 """
 from __future__ import annotations
 
-import json
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 SIGNAL_HITS_DB = Path(r"D:/database/intraday_signal_web/signal_hits.sqlite")
-SIGNAL_LOG_DIR = Path(r"C:\Users\Administrator\Desktop\python_venv\实盘环境\每日信号log")
 
 # 九项可选信号的英文 ID → 中文名（与 实盘环境/README.md 对齐）
 SIGNAL_LABELS: dict[str, str] = {
@@ -35,24 +31,26 @@ def _label(name: str) -> str:
     return SIGNAL_LABELS.get(name, name)
 
 
+def _local_today() -> str:
+    """返回服务所在机器的本地日期（YYYY-MM-DD）。"""
+    return datetime.now().strftime("%Y-%m-%d")
+
+
 def read_today_signals(trading_day: str | None = None) -> list[dict[str, Any]]:
-    """读 signal_hits.sqlite 的 first_hits；trading_day 缺省返回最新交易日。"""
+    """只读取本机当天的 first_hits，不回退到最近交易日。"""
+    today = _local_today()
+    # 保留参数以兼容已有内部调用；跨日参数不再允许读取其他日期。
+    if trading_day is not None and trading_day != today:
+        return []
     if not SIGNAL_HITS_DB.exists():
         return []
-    con = sqlite3.connect(str(SIGNAL_HITS_DB))
+    con = sqlite3.connect(SIGNAL_HITS_DB.as_uri() + "?mode=ro", uri=True)
     try:
         con.row_factory = sqlite3.Row
-        if trading_day:
-            rows = con.execute(
-                "SELECT * FROM first_hits WHERE trading_day=? ORDER BY signal_time",
-                (trading_day,),
-            ).fetchall()
-        else:
-            latest = con.execute("SELECT MAX(trading_day) FROM first_hits").fetchone()[0]
-            rows = con.execute(
-                "SELECT * FROM first_hits WHERE trading_day=? ORDER BY signal_time",
-                (latest,),
-            ).fetchall() if latest else []
+        rows = con.execute(
+            "SELECT * FROM first_hits WHERE trading_day=? ORDER BY signal_time",
+            (today,),
+        ).fetchall()
     finally:
         con.close()
     out = []
@@ -63,36 +61,10 @@ def read_today_signals(trading_day: str | None = None) -> list[dict[str, Any]]:
     return out
 
 
-def read_history_signals(days: int | None = None) -> list[dict[str, Any]]:
-    """读全部历史每日信号log（合并所有 log 文件），按时间排序。days 限制最近 N 个文件。"""
-    logs = sorted(SIGNAL_LOG_DIR.glob("每日信号_*.log"))
-    if days:
-        logs = logs[-days:]
-    out: list[dict[str, Any]] = []
-    for path in logs:
-        try:
-            with path.open(encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        obj = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    obj.setdefault("signal_label", _label(obj.get("signal_name", "")))
-                    out.append(obj)
-        except OSError:
-            continue
-    out.sort(key=lambda x: (x.get("trading_day", ""), x.get("signal_time", "")))
-    return out
-
-
 def signals_for_code(code: str, history_days: int | None = 30) -> list[dict[str, Any]]:
-    """查某只股票的信号（当天 + 历史），按 交易日+代码+信号名+时间 去重。"""
-    today = read_today_signals()
-    hist = read_history_signals(days=history_days)
-    merged = hist + today
+    """只查某只股票本机当天的信号；保留 history_days 参数兼容旧请求。"""
+    del history_days
+    merged = read_today_signals()
     code = str(code).upper()
     seen: set[tuple] = set()
     rows: list[dict[str, Any]] = []
@@ -108,17 +80,20 @@ def signals_for_code(code: str, history_days: int | None = 30) -> list[dict[str,
     return rows
 
 
-def latest_signals_summary(limit: int = 100) -> dict[str, Any]:
-    """当天信号概览：总数、按信号类型统计、最新若干条。"""
+def latest_signals_summary(limit: int | None = None) -> dict[str, Any]:
+    """当天信号概览；默认返回全部当日明细，最新信号排在前面。"""
     today = read_today_signals()
     by_signal: dict[str, int] = {}
     for s in today:
         name = s.get("signal_name", "")
         by_signal[name] = by_signal.get(name, 0) + 1
+    latest = today[::-1]
+    if limit is not None:
+        latest = latest[:max(0, limit)]
     return {
-        "trading_day": today[0].get("trading_day") if today else None,
+        "trading_day": _local_today(),
         "total": len(today),
         "by_signal": [{"signal_name": k, "signal_label": _label(k), "count": v}
                       for k, v in sorted(by_signal.items(), key=lambda x: -x[1])],
-        "latest": today[-limit:][::-1] if today else [],
+        "latest": latest,
     }

@@ -105,20 +105,18 @@ def render_charts(frame: pd.DataFrame, output: Path) -> None:
     static.savefig(output / "市场PE曲线.png", dpi=160)
     plt.close(static)
 
-    yield_series = [
-        ("earnings_yield_including_losses", "整体法 E/P（含亏损股）", "#d97706"),
-        ("earnings_yield_positive", "整体法 E/P（仅盈利股）", "#059669"),
-    ]
     yield_fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.10,
                               row_heights=[0.72, 0.28], subplot_titles=["市场 Earnings on Price", "数据覆盖率"])
     yield_static, yield_axes = plt.subplots(2, 1, figsize=(14, 8), sharex=True,
                                              gridspec_kw={"height_ratios": [2.2, 0.8]})
-    for column, label, color in yield_series:
-        yield_fig.add_trace(go.Scatter(
-            x=frame.time, y=frame[column] * 100, name=label,
-            line={"color": color, "width": 1.5},
-            hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f}%<extra>%{fullData.name}</extra>"), row=1, col=1)
-        yield_axes[0].plot(frame.time, frame[column] * 100, label=label, color=color, linewidth=1)
+    yield_column = "earnings_yield_including_losses"
+    yield_label = "全市场 E/P（含亏损股）"
+    yield_color = "#d97706"
+    yield_fig.add_trace(go.Scatter(
+        x=frame.time, y=frame[yield_column] * 100, name=yield_label,
+        line={"color": yield_color, "width": 1.5},
+        hovertemplate="%{x|%Y-%m-%d}<br>%{y:.2f}%<extra>%{fullData.name}</extra>"), row=1, col=1)
+    yield_axes[0].plot(frame.time, frame[yield_column] * 100, label=yield_label, color=yield_color, linewidth=1)
     for column, label, color in [
         ("profit_cap_coverage", "有效利润市值 / 估值表市值", "#7c3aed"),
         ("daily_stock_coverage", "估值股票数 / 本地日线股票数", "#64748b"),
@@ -150,6 +148,7 @@ def main() -> None:
                         default=Path("D:/database/qmt_company_data/table=factor_fundamental_valuation"))
     parser.add_argument("--daily-dir", type=Path, default=Path("D:/database/stock_basic_data_daily"))
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--data-only", action="store_true", help="只导出 Parquet 与口径元数据，不渲染离线图表")
     args = parser.parse_args()
     con = duckdb.connect(config={"threads": 4})
     con.read_parquet(str(args.valuation_dir / "year=*/month=*/merged.parquet"),
@@ -198,7 +197,8 @@ def main() -> None:
         ],
     }
     (args.output_dir / "口径与核验.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-    render_charts(frame, args.output_dir)
+    if not args.data_only:
+        render_charts(frame, args.output_dir)
     print(json.dumps(meta, ensure_ascii=False, indent=2))
     con.close()
 

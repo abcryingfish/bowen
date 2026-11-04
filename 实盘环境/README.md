@@ -38,6 +38,20 @@ $env:PYTHONIOENCODING='utf-8'
 - 接口：`GET /api/status`；`POST /api/market/start`、`/api/market/stop` 控制采集，`POST /api/start`、`/api/stop` 控制计算。前后端均验证计算依赖采集已就绪；不能靠直接调用 API 绕过。状态包含独立的 `market_enabled/market_ready/market_running/market_status/market_message`。仅本机同源控制，无任意脚本执行参数。因子失败停止计算，采集继续；采集失败则停止计算。
 - 回归：`.venv\Scripts\python.exe -m pytest 实盘环境/test_intraday_signal_web.py 工具/test_realtime_writer_lifecycle.py 实盘环境/test_factor_state_incremental.py 实盘环境/test_realtime_factor_core.py -q`。测试使用临时库，覆盖双开关、计算依赖、去重日志、真实引擎及隔离采集子进程退出；模拟命中不能写生产库或用作实时效果证据。
 
+## 股票实际分钟归档（2026-10-26）
+
+- 网页专用模块 `实时因子/web_signal_minute_history.py` 写入 `D:/database/intraday_signal_web/minute_history/signal_minutes_YYYY-MM-DD.sqlite`，每天独立一库；原首次命中库、每日日志、历史日历和前端列表保持原口径，不写旧 CLI 的 snapshot/event 库，不改公式或额外计算因子。
+- **归档本轮实际用到的最新行情快照**，以每只股票的 `source_tick_ts` 北京时间分钟归档，不使用计算完成分钟代替。当前循环不是逐根分钟 K 回放，未被循环取到的行情分钟、停机期间、未选信号、池外股票均不补写；旧首次命中记录不能重建分数。输入 OHLC/成交量依然是日内累计行情，不能解释为独立分钟 K 线。
+- `signal_minutes` 主键为 `(source_minute, htsc_code, signal_name)`。字段包括 `signal_value`（0/1/NULL）、`engine_value`（原引擎是否命中）、`status`、`score`、UTF-8 `components_json`、`source_tick_ts`、`last_price`、`round_id`、`ever_hit`、`observation_count`。股票＋分钟索引支持逐股查询；跨日逐日读取合并，或 SQLite ATTACH 少量日库后 UNION ALL。
+- 同分钟保留源时间最新的结果；源时间相等取后提交轮次。旧时间不覆盖新分数，任何一次引擎命中都会使 `ever_hit=1`。`engine_value` 与原事件判断一致，`ever_hit` 为该分钟曾命中，页面则保留整天首次命中。观察次数是计算次数，不是独立 tick 数；不保留同一分钟每轮被替换的完整快照。
+- `status=evaluated` 时 `signal_value` 可用于判断有/无信号；`insufficient_history`（历史不足）、`missing_chip_state`（候选需要的筹码/股本未就绪）、`not_evaluated` 的 `signal_value/score=NULL`，不能当作无信号。基础条件不满足时，不额外计算后续筹码/成交量确认，不把未计算分量伪造为零。
+- 总买入 `score` 为原判断的基础条件 1 分＋集中总正分 1 分＋筹码峰正分 1 分（基础未触发为 0）。其他信号没有统一综合分，`score=NULL`；分量保存已有 MACD/KDJ/抄底/逃顶末值、实际执行的筹码分数/换手估计、TDX 当日/历史四日条件。洪底保存复权当日低点、窗口低点和长度。非有限数值存 JSON null。
+- `rounds` 保存轮号、开始/完成时间、本轮选择和股票池、报价/明细数量、格式版本和引擎源码 SHA-256。明细用 `round_id` 关联；同日重启后轮号继续分配。轮次表只作审计，不承诺复原已被分钟新结果替换的逐轮明细。
+- 每轮批量事务提交，WAL＋`synchronous=FULL`，无需等收盘；已提交记录可在重启后读取。取消、跨日、行情退出后的在途结果不写。每日文件是原始持久记录，**不是异地备份**；在线复制请使用 SQLite backup API，不能只复制仍在写入的主文件而漏掉 WAL。
+- 分钟写入失败会明确报错并停止计算，行情采集继续，本轮不再写首次命中，避免静默漏存。分钟库与首次命中/日志不是跨库原子事务；若分钟提交后旧存储失败，该分钟观察仍保留，页面沿用原错误处理。故障修复后重新开启可追加，但不补停机期间记录。
+- **启用**：需下次正常重启 8091 盘中后台才能加载新代码；刷新页面、切换计算开关或仅重启 8086 不足。本次开发不重启正在工作的后台。测试：`实盘环境/test_web_signal_minute_history.py`，以及原网页、选择、股票池、引擎和主站代理回归；测试数据只写临时目录。
+- **验收状态（2026-10-26 盘中）**：99 项功能回归通过；240/600 股冻结真实行情、九项信号的事件与原快照对照一致。性能门槛尚未通过：600 股交错三组中位数，冷轮含归档 8.691→10.555 秒（+21.4%），缓存轮 1.189→1.263 秒（+6.2%）；机器并发负载高，后续限制测试线程仍波动，已停止继续施压。不能据此声称满足 ≤10%，上线前需空闲时段复测；当前 8091 未重启、生产分钟库未创建。报告位于 `outputs/intraday_signal_web/minute_history_20261026/validation_status.json` 和 `benchmark_600_contention.json`。
+
 ## 计算股票范围（2026-09-29）
 
 - 页面“计算股票范围”提供全市场（首次默认）和自定义股票池；与 `search` 的信号展示筛选独立。选择自定义后展开多行代码框，点击“检查并预览”，再点击“应用股票池”。支持六位代码及 `.SH/.SZ/.BJ` 后缀，空格、换行、中英文逗号、分号、顿号分隔，自动去重；按本地股票元数据及盘前代码确认交易所，预览代码和名称。

@@ -28,9 +28,13 @@ button.confirm-green { background: transparent; border: 1px solid var(--green); 
 #preview { padding: 8px 16px; background: #161b22; border-bottom: 1px solid var(--border); font-size: 12px; color: var(--muted); min-height: 20px; }
 #preview.ok { color: var(--green); }
 #preview.err { color: var(--red); }
-main { flex: 1; display: grid; grid-template-columns: 320px 1fr 360px; gap: 0; min-height: 0; }
+main { --watch-col-width: 320px; position: relative; flex: 1; display: grid; grid-template-columns: minmax(220px, var(--watch-col-width)) minmax(240px, 1fr) 360px; gap: 0; min-height: 0; }
 .col { border-right: 1px solid var(--border); padding: 12px; overflow-y: auto; }
 .col:last-child { border-right: none; }
+#watchResizeHandle { position: absolute; z-index: 5; top: 0; bottom: 0; left: calc(var(--watch-col-width) - 5px); width: 10px; cursor: col-resize; touch-action: none; outline: none; }
+#watchResizeHandle::before { content: ""; position: absolute; top: 0; bottom: 0; left: 4px; width: 2px; background: transparent; }
+#watchResizeHandle:hover::before, #watchResizeHandle:focus-visible::before, #watchResizeHandle.dragging::before { background: var(--blue); }
+body.resizing-watch-col, body.resizing-watch-col * { cursor: col-resize !important; user-select: none !important; }
 .col h2 { font-size: 13px; color: var(--muted); margin-bottom: 10px; font-weight: 600; }
 .rule-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; display: flex; align-items: flex-start; gap: 10px; }
 .rule-card .rule-body { flex: 1; min-width: 0; }
@@ -105,6 +109,8 @@ main { flex: 1; display: grid; grid-template-columns: 320px 1fr 360px; gap: 0; m
 .acct-table th { color: var(--muted); font-weight: 400; }
 .acct-table .num { text-align: right; }
 .acct-empty { color: var(--muted); font-size: 13px; padding: 4px 0; }
+.account-status { margin-right: auto; color: var(--muted); font-size: 12px; }
+.account-status.error { color: var(--red); }
 </style>
 </head>
 <body>
@@ -136,6 +142,7 @@ main { flex: 1; display: grid; grid-template-columns: 320px 1fr 360px; gap: 0; m
     </div>
     <div id="watchlist"></div>
   </div>
+  <div id="watchResizeHandle" role="separator" aria-orientation="vertical" aria-label="调整自选股池宽度" aria-valuemin="220" aria-valuenow="320" tabindex="0" title="拖动调整自选股池宽度"></div>
 
   <div class="col" id="rulesCol">
     <h2>规则 / 条件单</h2>
@@ -167,6 +174,8 @@ main { flex: 1; display: grid; grid-template-columns: 320px 1fr 360px; gap: 0; m
     <div class="modal-title">账户详情</div>
     <div id="accountBody"></div>
     <div class="modal-ops">
+      <span id="accountStatus" class="account-status" aria-live="polite"></span>
+      <button id="accountRefresh">从券商更新</button>
       <button id="accountClose" class="ghost">关闭</button>
     </div>
   </div>
@@ -349,8 +358,7 @@ function showError(message) {
 }
 
 // ---- 账户详情弹窗 ----
-document.getElementById("accountBtn").onclick = async () => {
-  const res = await j("GET", "/api/account");
+function renderAccount(res) {
   const positions = res.positions || [];
   const trades = res.trades || [];
   const openOrders = res.open_orders || [];
@@ -424,8 +432,92 @@ document.getElementById("accountBtn").onclick = async () => {
   }
 
   document.getElementById("accountBody").innerHTML = html;
-  document.getElementById("accountModal").style.display = "flex";
-};
+}
+
+function accountFromBroker(local, broker) {
+  const number = (value, fallback = 0) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  };
+  const positions = (broker.positions || []).map(p => {
+    const shares = number(p.current);
+    const avgCost = number(p.cost);
+    const lastPrice = p.price == null ? null : number(p.price);
+    const marketValue = p.market_value == null
+      ? shares * (lastPrice == null ? avgCost : lastPrice)
+      : number(p.market_value);
+    const pnl = p.pnl == null
+      ? (lastPrice == null ? 0 : (lastPrice - avgCost) * shares)
+      : number(p.pnl);
+    return {
+      stock_code: p.code || "",
+      name: p.name || "",
+      shares,
+      available_shares: number(p.available),
+      avg_cost: avgCost,
+      last_price: lastPrice,
+      market_value: marketValue,
+      pnl,
+      pnl_pct: avgCost && shares ? pnl / (avgCost * shares) * 100 : 0,
+    };
+  });
+  const hasBrokerData = positions.length > 0
+    || [broker.total_asset, broker.available, broker.cash].some(value => value != null);
+  if (!hasBrokerData) throw new Error("未识别到账户资金或持仓，请检查券商页面后重试");
+
+  const cashAsset = broker.available ?? broker.cash ?? local.cash_asset;
+  const securitiesAsset = positions.reduce((sum, p) => sum + p.market_value, 0);
+  const totalPnl = positions.reduce((sum, p) => sum + p.pnl, 0);
+  return {
+    ...local,
+    cash_asset: number(cashAsset),
+    securities_asset: securitiesAsset,
+    total_asset: broker.total_asset == null
+      ? number(cashAsset) + securitiesAsset
+      : number(broker.total_asset),
+    total_pnl: totalPnl,
+    positions,
+  };
+}
+
+let accountLoading = false;
+async function loadAccount(fromBroker = false) {
+  if (accountLoading) return;
+  accountLoading = true;
+  const modal = document.getElementById("accountModal");
+  const body = document.getElementById("accountBody");
+  const status = document.getElementById("accountStatus");
+  const refresh = document.getElementById("accountRefresh");
+  modal.style.display = "flex";
+  refresh.disabled = true;
+  status.className = "account-status";
+  status.textContent = fromBroker ? "正在从券商读取，请勿操作券商软件…" : "正在读取…";
+  if (fromBroker) body.innerHTML = '<div class="acct-empty">正在读取券商账户资金和持仓…</div>';
+  try {
+    const local = await j("GET", "/api/account");
+    if (local.error) throw new Error(local.error);
+    if (fromBroker) {
+      const broker = await j("GET", "/api/broker/asset");
+      if (broker.error) throw new Error(broker.error);
+      renderAccount(accountFromBroker(local, broker));
+    } else {
+      renderAccount(local);
+    }
+    status.textContent = fromBroker
+      ? `已更新 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`
+      : "";
+  } catch (err) {
+    body.innerHTML = `<div class="acct-empty">${esc(err.message || "读取账户失败")}</div>`;
+    status.className = "account-status error";
+    status.textContent = "更新失败";
+  } finally {
+    refresh.disabled = false;
+    accountLoading = false;
+  }
+}
+
+document.getElementById("accountBtn").onclick = () => loadAccount(false);
+document.getElementById("accountRefresh").onclick = () => loadAccount(true);
 
 document.getElementById("accountClose").onclick = () => {
   document.getElementById("accountModal").style.display = "none";
@@ -681,6 +773,64 @@ async function resolve(id, status) {
 function esc(s) {
   return String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
+
+// ---- 自选股区域宽度调整 ----
+const watchResizeHandle = document.getElementById("watchResizeHandle");
+const mainArea = watchResizeHandle.closest("main");
+const chatCol = document.getElementById("chatCol");
+const minWatchWidth = 220;
+const minCenterWidth = 240;
+
+function getWatchWidthLimits() {
+  const max = mainArea.clientWidth - chatCol.getBoundingClientRect().width - minCenterWidth;
+  return { min: minWatchWidth, max: Math.max(minWatchWidth, max) };
+}
+
+function setWatchColumnWidth(width) {
+  const limits = getWatchWidthLimits();
+  const nextWidth = Math.round(Math.max(limits.min, Math.min(limits.max, width)));
+  mainArea.style.setProperty("--watch-col-width", `${nextWidth}px`);
+  watchResizeHandle.setAttribute("aria-valuemin", String(limits.min));
+  watchResizeHandle.setAttribute("aria-valuemax", String(limits.max));
+  watchResizeHandle.setAttribute("aria-valuenow", String(nextWidth));
+}
+setWatchColumnWidth(parseFloat(getComputedStyle(mainArea).getPropertyValue("--watch-col-width")) || 320);
+
+watchResizeHandle.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0) return;
+  event.preventDefault();
+  watchResizeHandle.setPointerCapture(event.pointerId);
+  watchResizeHandle.classList.add("dragging");
+  document.body.classList.add("resizing-watch-col");
+});
+watchResizeHandle.addEventListener("pointermove", (event) => {
+  if (watchResizeHandle.hasPointerCapture(event.pointerId)) {
+    setWatchColumnWidth(event.clientX - mainArea.getBoundingClientRect().left);
+  }
+});
+function stopWatchColumnResize(event) {
+  if (watchResizeHandle.hasPointerCapture(event.pointerId)) {
+    watchResizeHandle.releasePointerCapture(event.pointerId);
+  }
+  watchResizeHandle.classList.remove("dragging");
+  document.body.classList.remove("resizing-watch-col");
+}
+watchResizeHandle.addEventListener("pointerup", stopWatchColumnResize);
+watchResizeHandle.addEventListener("pointercancel", stopWatchColumnResize);
+watchResizeHandle.addEventListener("keydown", (event) => {
+  const currentWidth = parseFloat(getComputedStyle(mainArea).getPropertyValue("--watch-col-width")) || 320;
+  const step = event.shiftKey ? 50 : 20;
+  if (event.key === "ArrowLeft") setWatchColumnWidth(currentWidth - step);
+  else if (event.key === "ArrowRight") setWatchColumnWidth(currentWidth + step);
+  else if (event.key === "Home") setWatchColumnWidth(minWatchWidth);
+  else if (event.key === "End") setWatchColumnWidth(getWatchWidthLimits().max);
+  else return;
+  event.preventDefault();
+});
+window.addEventListener("resize", () => {
+  const currentWidth = parseFloat(getComputedStyle(mainArea).getPropertyValue("--watch-col-width")) || 320;
+  setWatchColumnWidth(currentWidth);
+});
 
 // ---- 轮询 ----
 async function refresh() {

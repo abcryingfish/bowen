@@ -667,12 +667,16 @@ class SignalBoard:
                         missing_state_count=self.missing_state_count, count=len(hits), stocks=hits)
 
     def _run(self) -> None:
+        from web_signal_minute_history import MinuteHistory
+
+        minute_history = None
         engine = None
         last_quotes = None
         last_selection = None
         last_pool = None
         last_reference_codes = None
         try:
+            minute_history = MinuteHistory(self.hits_db.parent / "minute_history", self.day)
             while not self.stop_event.is_set():
                 now = self.clock()
                 if now.strftime("%Y-%m-%d") != self.day or session_state(now) == "closed":
@@ -714,6 +718,7 @@ class SignalBoard:
                     self._check_state(self.day)
                     self._set_status("loading", "正在加载盘前状态，首次开启稍需等待")
                     engine = self.engine_factory(self.state_db)
+                    engine.capture_minute_details = True
                     with self.lock:
                         self.prepared_code_count = len(engine.code_order)
                         prepared = getattr(engine, "hong_preparation", None)
@@ -763,6 +768,12 @@ class SignalBoard:
                         self.status, self.message = "closed", "当日计算已结束，未发布跨日或收盘后的结果"
                         break
                     round_codes = {q["htsc_code"] for q in quotes}
+                    try:
+                        minute_history.save_round(
+                            quotes=quotes, details=_stats.get("minute_details", []), selected=selected,
+                            pool=pool, started=now, finished=finished)
+                    except Exception as exc:
+                        raise RuntimeError(f"分钟记录保存失败：{exc}") from exc
                     self._save_hits([event for event in events if event.get("signal_name") in selected
                                      and event.get("htsc_code") in round_codes])
                     self._record_completed_output(finished, calculation_seconds)
@@ -777,6 +788,8 @@ class SignalBoard:
         except Exception as exc:
             self._set_status("error", f"计算已停止：{exc}")
         finally:
+            if minute_history is not None:
+                minute_history.close()
             with self.lock:
                 self.enabled = False
                 if self.stop_event.is_set():

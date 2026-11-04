@@ -906,9 +906,71 @@ class RealtimeFactorEngine:
         self.states = states or {}
         self.hong_preparation = None
         self.selectable_fast_provider = False
+        # 仅网页分钟归档启用；旧入口不构造额外明细。
+        self.capture_minute_details = False
         self._frame_cache = _HistoricalFrameCache()
         self._fast_provider_cache: dict[tuple[str, ...], Callable] = {}
         self._fast_components = _FastSignalComponentCache()
+
+    def _minute_details(self, code, selected, quote, flags, chip, sell_volume, values, prior_hit):
+        """记录已有计算值；不为归档额外计算因子或改变发布判断。"""
+        state = self.states.get(code)
+        cached = self._fast_components._entries.get(code, {})
+        common = {key: cached[key] for key in (
+            "mac_total", "r_condition", "j_overbought_factor", "bottom_fishing_score",
+            "kline_bottom", "top_escape_score") if key in cached}
+        chip_ready = bool(state is not None and state.chip.size and state.chip_n_bins > 0
+                          and math.isfinite(state.float_shares) and state.float_shares > 0)
+        records = []
+        for name in selected:
+            status, score, components = "evaluated", None, {}
+            engine_value = int(bool(values.get(name)))
+            if name in HONG_BOTTOM_WINDOWS:
+                threshold = self.hong_preparation["minima"][code][name]
+                components = {"adjusted_low": float(quote["low"]) * state.last_adj_factor,
+                              "threshold": threshold, "window": HONG_BOTTOM_WINDOWS[name]}
+                if threshold is None:
+                    status = "insufficient_history"
+            else:
+                components = dict(common)
+                if not flags:
+                    status = "not_evaluated"
+                if name == "total_buy_signal":
+                    base = bool(flags.get("total_buy_base"))
+                    components["total_buy_base"] = base
+                    if base:
+                        components.update(chip)
+                        if not chip_ready or not chip:
+                            status = "missing_chip_state"
+                            components.update(concentration_total_score=None, chip_peak_score=None,
+                                              turnover_estimate=None)
+                        else:
+                            score = 1 + int(chip.get("concentration_total_score", 0) > 0) + int(chip.get("chip_peak_score", 0) > 0)
+                    else:
+                        score = 0
+                elif name == "tdx_five_day_level6_no_concentration":
+                    base = bool(flags.get("tdx_base"))
+                    components.update(tdx_base=base, prior_four_day_hit=prior_hit,
+                                      today_hit=bool(base and chip.get("chip_peak_score", 0) > 0))
+                    if "ma_class" in cached:
+                        components["ma_class"] = cached["ma_class"]
+                    if base:
+                        components.update(chip)
+                    if not prior_hit:
+                        if state is None or self._fast_components.bar_count(code, state) < 250:
+                            status = "insufficient_history"
+                        elif base and (not chip_ready or not chip):
+                            status = "missing_chip_state"
+                            components.update(concentration_total_score=None, chip_peak_score=None,
+                                              turnover_estimate=None)
+                else:
+                    base = bool(flags.get("sell_base"))
+                    components.update(sell_base=base, sell_volume_confirm=sell_volume if base else None)
+                    if base and (state is None or len(state.volume_history) < 124):
+                        status = "insufficient_history"
+            records.append((code, name, engine_value if status == "evaluated" else None,
+                            engine_value, status, score if status == "evaluated" else None, components))
+        return records
 
     @classmethod
     def from_state_db(cls, state_db_path: str | Path) -> "RealtimeFactorEngine":
@@ -982,6 +1044,8 @@ class RealtimeFactorEngine:
         sell_volume = self.sell_volume_provider(sell_candidates, quotes) if sell_candidates else {}
         events: list[dict[str, Any]] = []
         snapshot_values: dict[tuple[str, str], float] = {}
+        minute_details = []
+        minute_selected = sorted(selected) if self.capture_minute_details else ()
         for code in sorted(set(fast) | (set(quotes_by_code).intersection(self.states) if hong_selected else set())):
             quote = quotes_by_code.get(code, {})
             source_ts = quote.get("ts")
@@ -998,7 +1062,8 @@ class RealtimeFactorEngine:
                 total_buy = raw >= 2.0
             tdx_today = bool(flags.get("tdx_base") and chip_values.get("chip_peak_score", 0.0) > 0.0)
             prior = self.states.get(code).prior_super_strong_no_concentration if code in self.states else []
-            tdx_five = bool(tdx_today or np.nanmax(np.append(prior, 0.0)) >= 1.0)
+            prior_hit = bool(np.nanmax(np.append(prior, 0.0)) >= 1.0) if not tdx_today or self.capture_minute_details else False
+            tdx_five = bool(tdx_today or prior_hit)
             sell_signal = bool(flags.get("sell_base") and sell_volume.get(code, False))
             for name, value in {
                 "total_buy_base": float(bool(flags.get("total_buy_base"))),
@@ -1026,6 +1091,9 @@ class RealtimeFactorEngine:
                     value = bool(threshold is not None and math.isfinite(low) and low > 0 and low <= threshold)
                     signal_values[name] = value
                     snapshot_values[(code, name)] = float(value)
+            if self.capture_minute_details:
+                minute_details.extend(self._minute_details(
+                    code, minute_selected, quote, flags, chip_values, sell_volume.get(code), signal_values, prior_hit))
             for signal_name, signal_value in signal_values.items():
                 if signal_name not in selected or not signal_value:
                     continue
@@ -1058,6 +1126,7 @@ class RealtimeFactorEngine:
             "chip_candidate_count": len(chip_candidates),
             "signal_count": len(events),
             "snapshot_values": snapshot_values,
+            "minute_details": minute_details,
             "calc_elapsed_ms": elapsed_ms,
             "hong_ready_counts": self.hong_preparation["ready_counts"] if self.hong_preparation else {},
         }

@@ -95,6 +95,7 @@ from qmt_company_data_service import (
     query_qmt_company_tables,
 )
 from market_research_service import query_market_research_concentration
+from market_ep_service import query_market_ep
 from neo4j_graph_service import (
     KnowledgeGraphError,
     KnowledgeGraphQueryError,
@@ -321,6 +322,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/market/research/concentration":
             self._handle_market_research_concentration(query)
+            return
+
+        if parsed.path == "/api/market/research/ep":
+            self._handle_market_ep(query)
             return
 
         if parsed.path == "/api/market/sector-fund-shares":
@@ -832,6 +837,22 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.INTERNAL_SERVER_ERROR,
                 {"error": {"code": "INTERNAL_ERROR", "message": "服务内部错误", "detail": str(exc)}},
             )
+
+    def _handle_market_ep(self, query: dict[str, list[str]]) -> None:
+        try:
+            result = query_market_ep(
+                points=self._first_query_value(query, "points"),
+                refresh=self._first_query_value(query, "refresh") in ("1", "true", "True"),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except MarketDataValidationError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except MarketDataNotFoundError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": {"code": "DATA_NOT_FOUND", "message": str(exc)}})
+        except MarketDataError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "MARKET_DATA_ERROR", "message": str(exc)}})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "INTERNAL_ERROR", "message": "服务内部错误", "detail": str(exc)}})
 
     def _handle_sector_fund_shares(self, query: dict[str, list[str]]) -> None:
         try:
