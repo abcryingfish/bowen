@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from models.configurable_signal_rules.data import (
@@ -36,22 +37,22 @@ def merge_strong_buy_signal(
     rules = _coerce_buy_rules(buy_rules)
     if not rules:
         if "total_buy_signal" in out.columns:
-            out[STRONG_BUY_LINE] = pd.to_numeric(out["total_buy_signal"], errors="coerce").fillna(0.0)
+            out[STRONG_BUY_LINE] = pd.to_numeric(out["total_buy_signal"], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
         else:
-            out[STRONG_BUY_LINE] = 0.0
+            out[STRONG_BUY_LINE] = np.nan
         return out
 
     out["time"] = pd.to_datetime(out["time"], errors="coerce").dt.normalize()
     out["htsc_code"] = out["htsc_code"].astype(str).str.strip().str.upper()
     codes = sorted(out["htsc_code"].dropna().unique().tolist())
     if not codes:
-        out[STRONG_BUY_LINE] = 0.0
+        out[STRONG_BUY_LINE] = np.nan
         return out
 
     t_min = out["time"].min()
     t_max = out["time"].max()
     if pd.isna(t_min) or pd.isna(t_max):
-        out[STRONG_BUY_LINE] = 0.0
+        out[STRONG_BUY_LINE] = np.nan
         return out
 
     start_date = pd.Timestamp(t_min).strftime("%Y-%m-%d")
@@ -63,12 +64,10 @@ def merge_strong_buy_signal(
     for rule in rules:
         if rule.column not in merged.columns:
             merged[rule.column] = pd.NA
-        merged[rule.column] = pd.to_numeric(merged[rule.column], errors="coerce")
+        merged[rule.column] = pd.to_numeric(merged[rule.column], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
     hit = _combine_rule_columns(merged, rules, operator)
-    merged[STRONG_BUY_LINE] = hit.astype(float).to_numpy()
-    for rule in rules:
-        merged[rule.column] = merged[rule.column].fillna(0.0)
+    merged[STRONG_BUY_LINE] = hit.to_numpy(dtype=float, na_value=np.nan)
     # 宽表 feed 已注册 total_buy_signal 线，写入同值避免改 zxw_view_results_full
     merged["total_buy_signal"] = merged[STRONG_BUY_LINE]
     return merged
@@ -104,25 +103,25 @@ def merge_strong_sell_signal(
     out = bt_df.copy()
     rules = _coerce_sell_rules(sell_rules)
     if "total_sell_signal" not in out.columns:
-        out["total_sell_signal"] = 0.0
+        out["total_sell_signal"] = np.nan
     else:
-        out["total_sell_signal"] = pd.to_numeric(out["total_sell_signal"], errors="coerce").fillna(0.0)
+        out["total_sell_signal"] = pd.to_numeric(out["total_sell_signal"], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
     if not rules:
-        out[STRONG_SELL_LINE] = 0.0
+        out[STRONG_SELL_LINE] = 0.0  # 未配置前端卖出规则：该动作未启用，不是输入缺失。
         return out
 
     out["time"] = pd.to_datetime(out["time"], errors="coerce").dt.normalize()
     out["htsc_code"] = out["htsc_code"].astype(str).str.strip().str.upper()
     codes = sorted(out["htsc_code"].dropna().unique().tolist())
     if not codes:
-        out[STRONG_SELL_LINE] = 0.0
+        out[STRONG_SELL_LINE] = np.nan
         return out
 
     t_min = out["time"].min()
     t_max = out["time"].max()
     if pd.isna(t_min) or pd.isna(t_max):
-        out[STRONG_SELL_LINE] = 0.0
+        out[STRONG_SELL_LINE] = np.nan
         return out
 
     start_date = pd.Timestamp(t_min).strftime("%Y-%m-%d")
@@ -134,12 +133,10 @@ def merge_strong_sell_signal(
     for rule in rules:
         if rule.column not in merged.columns:
             merged[rule.column] = pd.NA
-        merged[rule.column] = pd.to_numeric(merged[rule.column], errors="coerce")
+        merged[rule.column] = pd.to_numeric(merged[rule.column], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
     hit = _combine_rule_columns(merged, rules, operator)
-    merged[STRONG_SELL_LINE] = hit.astype(float).to_numpy()
-    for rule in rules:
-        merged[rule.column] = merged[rule.column].fillna(0.0)
+    merged[STRONG_SELL_LINE] = hit.to_numpy(dtype=float, na_value=np.nan)
     return merged
 
 

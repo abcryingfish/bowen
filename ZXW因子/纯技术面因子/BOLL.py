@@ -220,7 +220,7 @@ class BOLL:
             "middle_resistance": middle_resistance.fillna(0)
         }
 
-    def volatility_signals(self, boll_width, boll_middle, boll_period=20, squeeze_ratio=0.8, expansion_ratio=1.2, stagnation_period=5):
+    def volatility_signals(self, boll_width, boll_middle, boll_period=20, squeeze_ratio=0.8, expansion_ratio=1.2, stagnation_period=5, price_matrix=None):
         """布林带宽度和波动率相关信号"""
         
         boll_width_prev = boll_width.shift(1)
@@ -244,6 +244,12 @@ class BOLL:
         
         # 6. 钝化形态 (Stagnation): 中轨斜率绝对值显著减小
         boll_slope = boll_middle.diff()
+        if price_matrix is not None:
+            # 满窗 SMA 的差分等于 (本日价-移出窗口价)/周期。
+            # 避免两个 rolling 均值相减把累计舍入误差变成钝化信号。
+            ready = price_matrix.notna().rolling(boll_period + 1).sum().eq(boll_period + 1)
+            stable_slope = (price_matrix - price_matrix.shift(boll_period)) / boll_period
+            boll_slope = boll_slope.where(~ready, stable_slope)
         boll_slope_prev = boll_slope.shift(1)
         is_stagnation = (boll_slope.abs() < boll_slope_prev.abs() * 0.5).astype(float) * self.signal_strength["stagnation"]
 
@@ -338,7 +344,7 @@ class BOLL:
         # 2. 获取所有信号矩阵
         trend_cross = self.trend_cross_signals(Close_data, boll_upper, boll_middle, boll_lower)
         support_res = self.support_resistance_signals(Close_data, boll_middle)
-        volatility = self.volatility_signals(boll_width, boll_middle, boll_period)
+        volatility = self.volatility_signals(boll_width, boll_middle, boll_period, price_matrix=Close_data)
         divergence = self.divergence_signals(Close_data, boll_position)
         reversal = self.extreme_reversal_signals(boll_position)
         continuous = self.continuous_signals(Close_data, boll_middle, boll_width, boll_position)
@@ -415,7 +421,7 @@ class BOLL:
         signal_processors = [
             self.trend_cross_signals(Close_data, boll_upper, boll_middle, boll_lower),
             self.support_resistance_signals(Close_data, boll_middle),
-            self.volatility_signals(boll_width, boll_middle, boll_period),
+            self.volatility_signals(boll_width, boll_middle, boll_period, price_matrix=Close_data),
             self.divergence_signals(Close_data, boll_position),
             self.extreme_reversal_signals(boll_position),
             self.continuous_signals(Close_data, boll_middle, boll_width, boll_position),
@@ -477,7 +483,7 @@ class BOLL:
         # 2. 获取各类信号
         trend_cross = self.trend_cross_signals(Close_data, boll_upper, boll_middle, boll_lower)
         support_res = self.support_resistance_signals(Close_data, boll_middle)
-        volatility = self.volatility_signals(boll_width, boll_middle, boll_period)
+        volatility = self.volatility_signals(boll_width, boll_middle, boll_period, price_matrix=Close_data)
         divergence = self.divergence_signals(Close_data, boll_position)
         reversal = self.extreme_reversal_signals(boll_position)
         continuous = self.continuous_signals(Close_data, boll_middle, boll_width, boll_position)
@@ -576,7 +582,7 @@ class BOLL:
         # 2. 获取各类原子信号字典
         trend = self.trend_cross_signals(Close_data, upper, middle, lower)
         supp_res = self.support_resistance_signals(Close_data, middle)
-        vol = self.volatility_signals(width, middle, boll_period)
+        vol = self.volatility_signals(width, middle, boll_period, price_matrix=Close_data)
         div = self.divergence_signals(Close_data, pos)
         rev = self.extreme_reversal_signals(pos)
         continuous = self.continuous_signals(Close_data, middle, width, pos)

@@ -12,8 +12,16 @@ import os
 import sys
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
 from typing import Any
 
 import duckdb
@@ -124,6 +132,19 @@ def save_partitioned_parquet(df: pl.DataFrame, base_dir: str) -> list[tuple[int,
     return touched_partitions
 
 
+def append_daily_rows(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    """保留旧值和旧NULL，仅接纳各证券已存末次时刻之后的行。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
+
+
 def rebuild_merged_parquets(base_dir: str, touched_partitions: set[tuple[int, int]]) -> list[Path]:
     rebuilt_files: list[Path] = []
     for year, month in sorted(touched_partitions):
@@ -143,10 +164,10 @@ def rebuild_merged_parquets(base_dir: str, touched_partitions: set[tuple[int, in
             continue
 
         try:
-            merged_df = pl.concat(
-                [pl.scan_parquet(str(path)) for path in input_files],
-                how="diagonal_relaxed",
-            ).collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_daily_rows(old, new)
             merged_df = transform_daily_htsc_time_merged(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
             merged_df.write_parquet(str(temp_path), compression="zstd")
@@ -208,6 +229,22 @@ def resolve_download_start_date(
     return (latest_time + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+def scan_latest_downloaded_times(base_dir: str) -> dict[str, datetime]:
+    return latest_times(base_dir)
+
+
+def build_download_plan(codes, latest_map, default_start, end_date, *, no_incremental=False):
+    """逐ETF续取新日期；已有一只到目标日不代表整个池已完成。"""
+    plan = {}
+    for code in sorted({normalize_code(code) for code in codes}):
+        latest = None if no_incremental else latest_map.get(code)
+        start = default_start if latest is None else latest + timedelta(days=1)
+        start = start.replace(hour=0, minute=0, second=0, microsecond=0)
+        if start <= end_date:
+            plan.setdefault(start, []).append(code)
+    return dict(sorted(plan.items()))
+
+
 def load_etf_sector_map(sector_names: list[str]) -> dict[str, list[str]]:
     xtdata.download_sector_data()
     available = set(xtdata.get_sector_list())
@@ -242,7 +279,7 @@ def build_etf_universe_rows(
 ) -> dict[str, pl.DataFrame]:
     sector_by_code: dict[str, set[str]] = defaultdict(set)
     member_rows: list[dict[str, Any]] = []
-    snapshot_time = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    snapshot_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
 
     for sector_name in sorted(sector_map):
         for rank, code in enumerate(sorted({normalize_code(c) for c in sector_map[sector_name] if normalize_code(c)}), 1):
@@ -286,8 +323,30 @@ def build_etf_universe_rows(
 def save_etf_universe(rows: dict[str, pl.DataFrame], universe_dir: str) -> None:
     out_dir = Path(universe_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    rows["universe"].write_parquet(str(out_dir / ETF_UNIVERSE_FILE_NAME), compression="zstd")
-    rows["members"].write_parquet(str(out_dir / ETF_SECTOR_MEMBERS_FILE_NAME), compression="zstd")
+    files = {
+        ETF_UNIVERSE_FILE_NAME: rows["universe"],
+        ETF_SECTOR_MEMBERS_FILE_NAME: rows["members"],
+    }
+    if not rows["universe"].is_empty():
+        observed_at = datetime.fromisoformat(rows["universe"]["snapshot_time"][0])
+        archive_root = out_dir / "snapshot_archive"
+        day_dir = archive_root / f"date={observed_at:%Y-%m-%d}"
+        archive_files = [day_dir / filename for filename in files]
+        if not all(path.is_file() for path in archive_files):
+            archive_root.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=archive_root, prefix=".pending-") as pending:
+                pending_dir = Path(pending)
+                for filename, frame in files.items():
+                    frame.write_parquet(pending_dir / filename, compression="zstd")
+                try:
+                    pending_dir.rename(day_dir)
+                except OSError:
+                    # 并行的同日运行可能已经发布完整快照。
+                    if not all(path.is_file() for path in archive_files):
+                        raise
+        print(f"[OK] ETF 分类备份: {day_dir}")
+    for filename, frame in files.items():
+        frame.write_parquet(out_dir / filename, compression="zstd")
     print(f"[OK] ETF universe: {out_dir / ETF_UNIVERSE_FILE_NAME} | {len(rows['universe'])} 只")
     print(f"[OK] ETF sector members: {out_dir / ETF_SECTOR_MEMBERS_FILE_NAME} | {len(rows['members'])} 行")
 
@@ -404,6 +463,7 @@ def fetch_batch_after_download(batch: list[str], start_date: datetime, end_date:
     if not frames:
         return None
     out = pd.concat(frames, ignore_index=True)
+    out = out.loc[out["time"].between(start_date, end_date)]
     out = out.drop_duplicates(subset=["htsc_code", "time"], keep="last")
     return out.sort_values(["time", "htsc_code"]).reset_index(drop=True)
 
@@ -442,14 +502,16 @@ def main() -> None:
     if not codes:
         raise RuntimeError("ETF 代码池为空")
 
-    start_date = resolve_download_start_date(base_dir, default_start_date, bool(args.no_incremental))
-    if start_date > end_date:
-        print(f"[OK] 已最新：全库最大日期已覆盖到 {end_date.date()}，无需更新。")
+    latest_map = scan_latest_downloaded_times(base_dir)
+    plan = build_download_plan(codes, latest_map, default_start_date, end_date,
+                               no_incremental=bool(args.no_incremental))
+    if not plan:
+        print(f"[OK] 已最新：每只ETF均已覆盖到 {end_date.date()}，无需更新。")
         return
 
     print("=" * 60)
     print(f"ETF 数量: {len(codes)} | 批大小: {args.batch_size}")
-    print(f"下载区间: {start_date.date()} ~ {end_date.date()}")
+    print(f"逐证券起点组数: {len(plan)} | 最早起点: {min(plan).date()} | 截止: {end_date.date()}")
     print(f"数据目录: {base_dir}")
     print("=" * 60)
 
@@ -458,7 +520,9 @@ def main() -> None:
     processed_batches = 0
     processed_codes = 0
 
-    for batch_idx, batch in enumerate(chunk_codes(codes, int(args.batch_size)), 1):
+    batches = [(start, batch) for start, group in plan.items()
+               for batch in chunk_codes(group, int(args.batch_size))]
+    for batch_idx, (start_date, batch) in enumerate(batches, 1):
         print(f"\n[BATCH {batch_idx}] ETF {len(batch)} 只")
         downloaded: list[str] = []
         for code in batch:
@@ -508,3 +572,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

@@ -32,7 +32,7 @@ def _load_market_source_helpers() -> dict:
         elif isinstance(node, ast.FunctionDef) and node.name in wanted:
             selected.append(node)
 
-    namespace: dict = {"Path": Path, "pd": pd}
+    namespace: dict = {"Path": Path, "pd": pd, "REPAIR_MODE": False}
     exec(compile(ast.Module(body=selected, type_ignores=[]), str(SCRIPT_PATH), "exec"), namespace)
     return namespace
 
@@ -79,7 +79,7 @@ def test_market_daily_view_sql_reads_stock_index_and_etf_sources(tmp_path):
     assert result["htsc_code"].tolist() == ["000001.SH", "000001.SZ", "510300.SH"]
 
 
-def test_build_factor_save_tasks_backfills_only_missing_codes_then_tail():
+def test_build_factor_save_tasks_writes_tail_after_execution_planner_handles_gaps():
     helpers = _load_market_source_helpers()
     frame = pd.DataFrame(
         {
@@ -100,13 +100,25 @@ def test_build_factor_save_tasks_backfills_only_missing_codes_then_tail():
         existing_codes={"000001.SZ"},
     )
 
-    assert len(tasks) == 2
-    assert tasks[0]["start_dt"] == pd.Timestamp("2026-07-01")
-    assert tasks[0]["end_dt"] == pd.Timestamp("2026-07-02")
-    assert list(tasks[0]["factor_df"].columns) == ["510300.SH"]
-    assert tasks[1]["start_dt"] == pd.Timestamp("2026-07-03")
-    assert tasks[1]["end_dt"] == pd.Timestamp("2026-07-03")
-    assert list(tasks[1]["factor_df"].columns) == ["000001.SZ", "510300.SH"]
+    # 缺口已由 execution plan 精确规划，保存层只处理待写范围。
+    assert len(tasks) == 1
+    assert tasks[0]["start_dt"] == pd.Timestamp("2026-07-03")
+    assert tasks[0]["end_dt"] == pd.Timestamp("2026-07-03")
+    assert list(tasks[0]["factor_df"].columns) == ["000001.SZ", "510300.SH"]
+
+
+def test_explicit_repair_writes_unknown_over_existing_values():
+    helpers = _load_market_source_helpers()
+    helpers.update(REPAIR_MODE=True, REPAIR_START_DATE="2026-07-01", REPAIR_END_DATE="2026-07-02")
+    frame = pd.DataFrame({"000001.SZ": [float("nan"), 0.]},
+                         index=pd.to_datetime(["2026-07-01", "2026-07-02"]))
+    tasks = helpers["_build_factor_save_tasks"](ch_name="示例因子", eng_name="demo_factor",
+        factor_df=frame, base_dir="unused", start_dt=frame.index[0], end_dt=frame.index[-1],
+        existing_last_dt=frame.index[-1])
+    assert len(tasks) == 1
+    assert tasks[0]["start_dt"] == frame.index[0]
+    assert tasks[0]["drop_null_values"] is False
+    pd.testing.assert_frame_equal(tasks[0]["factor_df"], frame)
 
 
 def test_default_auto_target_codes_prefers_non_stock_sources_when_no_precise_gap():

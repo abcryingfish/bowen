@@ -18,7 +18,23 @@ def _align(df: pd.DataFrame, index: pd.Index, columns: pd.Index) -> pd.DataFrame
 
 def _to_binary_positive(df: pd.DataFrame) -> pd.DataFrame:
     # 统一规则：>0 记为 1，否则 0
-    return (df.fillna(0.0).astype(float) > 0.0).astype(float)
+    return df.gt(0).astype(float).where(np.isfinite(df))
+
+
+def _tri_and(*parts):
+    yes, no = parts[0].eq(1), parts[0].eq(0)
+    for part in parts[1:]:
+        yes &= part.eq(1)
+        no |= part.eq(0)
+    return yes.astype(float).where(yes | no)
+
+
+def _tri_or(*parts):
+    yes, no = parts[0].eq(1), parts[0].eq(0)
+    for part in parts[1:]:
+        yes |= part.eq(1)
+        no &= part.eq(0)
+    return yes.astype(float).where(yes | no)
 
 
 def build_total_sell_pair_test_bundle(
@@ -52,17 +68,14 @@ def build_total_sell_pair_test_bundle(
 
     combo_1_en = "total_sell_signal__top_escape_score__j_overbought_factor"
     combo_1_cn = "总卖出信号+逃顶总分+J值超买因子"
-    combo_1_signal = (
-        _to_binary_positive(total_sell_signal)
-        * _to_binary_positive(top_escape_score)
-        * _to_binary_positive(j_overbought_factor)
-    ).astype(float)
+    combo_1_signal = _tri_and(_to_binary_positive(total_sell_signal),
+                             _to_binary_positive(top_escape_score), _to_binary_positive(j_overbought_factor))
     factor_dfs[combo_1_en] = combo_1_signal
     factor_name_map[combo_1_cn] = combo_1_en
 
     combo_2_en = "rsi_cross_down__rsi_overbought"
     combo_2_cn = "RSI死叉+RSI超买"
-    combo_2_signal = (_to_binary_positive(rsi_cross_down) * _to_binary_positive(rsi_overbought)).astype(float)
+    combo_2_signal = _tri_and(_to_binary_positive(rsi_cross_down), _to_binary_positive(rsi_overbought))
     factor_dfs[combo_2_en] = combo_2_signal
     factor_name_map[combo_2_cn] = combo_2_en
 
@@ -70,9 +83,9 @@ def build_total_sell_pair_test_bundle(
     # (RSI死叉 AND RSI超买>=1) OR (逃顶总分>=1 AND J值超买因子>=1) 时信号为 1
     zxw_en = "zxw_factor"
     zxw_cn = "ZXW因子"
-    rsi_pair_signal = (_to_binary_positive(rsi_cross_down) * _to_binary_positive(rsi_overbought)).astype(float)
-    top_j_pair_signal = (_to_binary_positive(top_escape_score) * _to_binary_positive(j_overbought_factor)).astype(float)
-    zxw_signal = ((rsi_pair_signal > 0.0) | (top_j_pair_signal > 0.0)).astype(float)
+    rsi_pair_signal = _tri_and(_to_binary_positive(rsi_cross_down), _to_binary_positive(rsi_overbought))
+    top_j_pair_signal = _tri_and(_to_binary_positive(top_escape_score), _to_binary_positive(j_overbought_factor))
+    zxw_signal = _tri_or(rsi_pair_signal, top_j_pair_signal)
     factor_dfs[zxw_en] = zxw_signal
     factor_name_map[zxw_cn] = zxw_en
 
@@ -87,12 +100,12 @@ def build_total_sell_pair_test_bundle(
 
     zxw_break30_en = "zxw_factor_below_ma30"
     zxw_break30_cn = "ZXW因子+破30日均线"
-    factor_dfs[zxw_break30_en] = (below_ma30 & (zxw_bin > 0.0)).astype(float)
+    factor_dfs[zxw_break30_en] = _tri_and(below_ma30.astype(float).where(close_f.notna() & ma30.notna()), zxw_bin)
     factor_name_map[zxw_break30_cn] = zxw_break30_en
 
     zxw_break60_en = "zxw_factor_below_ma60"
     zxw_break60_cn = "ZXW因子+破60日均线"
-    factor_dfs[zxw_break60_en] = (below_ma60 & (zxw_bin > 0.0)).astype(float)
+    factor_dfs[zxw_break60_en] = _tri_and(below_ma60.astype(float).where(close_f.notna() & ma60.notna()), zxw_bin)
     factor_name_map[zxw_break60_cn] = zxw_break60_en
 
     return {

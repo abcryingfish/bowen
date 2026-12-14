@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """日频数据下载。
 
-每次运行：先扫描本地 parquet 得到全库最新交易日；再用 xtquant 板块数据读取
+每次运行：先从分区索引读取各证券最新交易日；再用 xtquant 板块数据读取
 “沪深A股”股票池；用 xtquant 先下载本地缓存，再读取 1d K 线，转换为现有
 parquet schema 后落盘，全部完成后统一重建 merged.parquet。
 """
@@ -11,11 +11,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
 
 import duckdb
 import pandas as pd
@@ -39,8 +48,10 @@ API_LISTING_START = "1990-01-01"
 UNIVERSE_LISTING_STATES = ("上市交易", "终止上市")
 DATA_FREQUENCY = "1d"
 MAX_RETRIES = 3
+QMT_BATCH_TIMEOUT_SECONDS = 90
+QMT_LONG_BATCH_TIMEOUT_SECONDS = 180
+QMT_LONG_BATCH_DAYS = 7
 REQUEST_SLEEP_SECONDS = 0.5
-LOOKBACK_DAYS = 7
 MIN_PARQUET_BYTES = 12
 MERGED_FILE_NAME = "merged.parquet"
 UNIVERSE_OUTPUT_DIR = str(Path(__file__).resolve().parent.parent / "全市场股票代码")
@@ -108,6 +119,19 @@ def _is_readable_parquet(path: Path) -> bool:
         return False
 
 
+def append_daily_rows(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    """保留旧值和旧NULL，仅接纳各证券已存末次时刻之后的行。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
+
+
 def rebuild_merged_parquets(
     base_dir: str,
     touched_partitions: set[tuple[int, int]],
@@ -131,10 +155,10 @@ def rebuild_merged_parquets(
             continue
 
         try:
-            merged_df = pl.concat(
-                [pl.scan_parquet(str(path)) for path in input_files],
-                how="diagonal_relaxed",
-            ).collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_daily_rows(old, new)
             if transform_merged is not None:
                 merged_df = transform_merged(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
@@ -213,12 +237,17 @@ def build_universe_df(codes: list[str]) -> pd.DataFrame:
 
 
 def scan_distinct_codes_from_parquet(base_dir: str, min_date: str = UNIVERSE_LISTING_START) -> list[str]:
-    """扫描本地日频 parquet，返回 min_date 以来出现过的 htsc_code。"""
+    """返回 min_date 以来出现过的代码；标准月分区直接复用逐证券末次时间。"""
     if not os.path.exists(base_dir):
         return []
 
     parquet_pattern = os.path.join(base_dir, "**", "merged.parquet").replace("\\", "/")
-    if not any(Path(base_dir).glob("**/merged.parquet")):
+    root = Path(base_dir)
+    merged = set(root.rglob("merged.parquet"))
+    if merged and merged == set(root.glob("year=*/month=*/merged.parquet")):
+        cutoff = pd.Timestamp(min_date)
+        return sorted(code for code, ts in latest_times(root, date_only=False).items() if code and ts >= cutoff)
+    if not merged:
         parquet_pattern = os.path.join(base_dir, "**", "*.parquet").replace("\\", "/")
 
     try:
@@ -295,61 +324,28 @@ def export_stock_universe(
 
 
 def scan_latest_downloaded_times(base_dir: str) -> dict[str, datetime]:
-    """扫描本地 parquet，返回每只股票已下载到的最新交易日。"""
-    latest_time_map: dict[str, datetime] = {}
-    if not os.path.exists(base_dir):
-        return latest_time_map
-
-    parquet_pattern = os.path.join(base_dir, "**", "*.parquet").replace("\\", "/")
-    try:
-        print("正在扫描已下载的数据，请稍候...")
-        query = f"""
-        SELECT
-            UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-            MAX(CAST(time AS TIMESTAMP)) AS latest_time
-        FROM read_parquet('{parquet_pattern}')
-        WHERE htsc_code IS NOT NULL
-          AND time IS NOT NULL
-        GROUP BY 1
-        """
-        latest_df = duckdb.query(query).df()
-        if latest_df.empty:
-            return latest_time_map
-
-        latest_df["latest_time"] = pd.to_datetime(latest_df["latest_time"]).dt.floor("D")
-        for _, row in latest_df.iterrows():
-            latest_time_map[normalize_code(row["htsc_code"])] = row["latest_time"].to_pydatetime()
-
-        print(f"发现已下载 {len(latest_time_map)} 个股票的历史数据。")
-    except Exception:
-        print("未发现有效历史数据或读取异常，将按全量起始日处理。")
-
-    return latest_time_map
+    return latest_times(base_dir)
 
 
 def build_download_plan(
     all_codes: list[str],
-    global_latest_time: datetime | None,
+    latest_time_map: dict[str, datetime],
     default_start_date: datetime,
     time_end_date: datetime,
 ) -> tuple[dict[datetime, list[str]], dict[str, int]]:
-    """按全库最新交易日统一增量，避免单票缺失触发长区间回补。"""
+    """逐证券从最后已存日期的次日开始；不回拉已存历史或旧日期修订。"""
     stats = {"up_to_date": 0, "incremental": 0, "full_new": 0}
-    if global_latest_time is None:
-        start_date = default_start_date
-        stats["full_new"] = len(all_codes)
-    else:
-        start_date = global_latest_time - timedelta(days=LOOKBACK_DAYS)
-        stats["incremental"] = len(all_codes)
-
-    start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
-    if start_date > time_end_date:
-        stats["up_to_date"] = len(all_codes)
-        stats["incremental"] = 0
-        stats["full_new"] = 0
-        return {}, stats
-
-    return {start_date: [normalize_code(code) for code in all_codes]}, stats
+    plan: dict[datetime, list[str]] = defaultdict(list)
+    for code in sorted({normalize_code(code) for code in all_codes}):
+        latest = latest_time_map.get(code)
+        start_date = default_start_date if latest is None else latest + timedelta(days=1)
+        start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
+        if start_date > time_end_date:
+            stats["up_to_date"] += 1
+            continue
+        stats["full_new" if latest is None else "incremental"] += 1
+        plan[start_date].append(code)
+    return dict(sorted(plan.items())), stats
 
 
 def format_xtquant_day(value: datetime) -> str:
@@ -427,6 +423,59 @@ def _normalize_xtquant_daily_dataframe(raw_df: pd.DataFrame, code: str) -> pd.Da
     return df[ordered_columns]
 
 
+def _fetch_qmt_daily_batch(
+    codes: list[str], time_start_date: datetime, time_end_date: datetime,
+) -> pd.DataFrame | None:
+    start_text = format_xtquant_day(time_start_date)
+    end_text = format_xtquant_day(time_end_date)
+    xtdata.download_history_data2(stock_list=codes, period=DATA_FREQUENCY,
+                                  start_time=start_text, end_time=end_text)
+    data = xtdata.get_market_data_ex(
+        field_list=["time", "open", "high", "low", "close", "volume", "amount"],
+        stock_list=codes, period=DATA_FREQUENCY, start_time=start_text, end_time=end_text,
+        dividend_type="none", fill_data=False,
+    )
+    if not isinstance(data, dict) or not data:
+        return None
+    frames = [_normalize_xtquant_daily_dataframe(frame, code) for code, frame in data.items()
+              if normalize_code(code) in codes]
+    frames = [frame for frame in frames if not frame.empty]
+    if not frames:
+        return None
+    result = pd.concat(frames, ignore_index=True)
+    result = result.loc[result["time"].between(time_start_date, time_end_date)]
+    return result.drop_duplicates(subset=["htsc_code", "time"], keep="last")
+
+
+def _run_qmt_batch_worker(output: Path) -> None:
+    request = json.load(sys.stdin)
+    result = _fetch_qmt_daily_batch(request["codes"], datetime.fromisoformat(request["start"]),
+                                    datetime.fromisoformat(request["end"]))
+    if result is not None:
+        result.to_parquet(output, index=False)
+
+
+def _fetch_qmt_batch_with_timeout(
+    codes: list[str], start: datetime, end: datetime, timeout_seconds: int,
+) -> pd.DataFrame | None:
+    # SDK 没有请求超时参数。独立进程避免回调不返回时阻塞主进程，也隔离正式落盘。
+    request = json.dumps({"codes": codes, "start": start.isoformat(), "end": end.isoformat()})
+    with TemporaryDirectory(prefix="qmt_stock_daily_") as directory:
+        output = Path(directory) / "batch.parquet"
+        try:
+            worker = subprocess.run(
+                [sys.executable, str(Path(__file__).resolve()), "--qmt-batch-worker", str(output)],
+                input=request, encoding="utf-8", stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                timeout=timeout_seconds, env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            )
+        except subprocess.TimeoutExpired:
+            raise TimeoutError(f"QMT 股票日线批次超时（{timeout_seconds} 秒）") from None
+        if worker.returncode:
+            details = worker.stderr.strip().splitlines()
+            raise RuntimeError(details[-1] if details else f"QMT 批次进程退出码 {worker.returncode}")
+        return pd.read_parquet(output) if output.is_file() else None
+
+
 def fetch_batch_with_retry(
     batch: list[str],
     time_start_date: datetime,
@@ -435,38 +484,14 @@ def fetch_batch_with_retry(
 ) -> pd.DataFrame | None:
     retry_count = 0
     normalized_batch = [normalize_code(code) for code in batch]
-    start_text = format_xtquant_day(time_start_date)
-    end_text = format_xtquant_day(time_end_date)
+    span = (time_end_date.date() - time_start_date.date()).days + 1
+    timeout = QMT_LONG_BATCH_TIMEOUT_SECONDS if span > QMT_LONG_BATCH_DAYS else QMT_BATCH_TIMEOUT_SECONDS
     while retry_count < max_retries:
         try:
-            xtdata.download_history_data2(
-                stock_list=normalized_batch,
-                period=DATA_FREQUENCY,
-                start_time=start_text,
-                end_time=end_text,
-            )
-            data = xtdata.get_market_data_ex(
-                field_list=["time", "open", "high", "low", "close", "volume", "amount"],
-                stock_list=normalized_batch,
-                period=DATA_FREQUENCY,
-                start_time=start_text,
-                end_time=end_text,
-                dividend_type="none",
-                fill_data=False,
-            )
-            if not isinstance(data, dict) or not data:
-                return None
-
-            frames = [
-                _normalize_xtquant_daily_dataframe(raw_df, code)
-                for code, raw_df in data.items()
-            ]
-            frames = [frame for frame in frames if not frame.empty]
-            if not frames:
-                return None
-            result = pd.concat(frames, ignore_index=True)
-            result = result.drop_duplicates(subset=["htsc_code", "time"], keep="last")
-            return result
+            return _fetch_qmt_batch_with_timeout(normalized_batch, time_start_date, time_end_date, timeout)
+        except TimeoutError:
+            # 留给日更按实际缺口定向补拉，避免同一批立即反复占用超时额度。
+            raise
         except Exception as exc:
             retry_count += 1
             error_msg = str(exc)
@@ -536,7 +561,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def main() -> None:
+def main() -> int:
     args = parse_args()
     base_dir = str(args.base_dir)
     default_start_date = datetime.strptime(args.default_start, "%Y-%m-%d")
@@ -559,7 +584,7 @@ def main() -> None:
     print(f"股票池（xtquant/{args.sector_name}）: {len(all_codes)} 只")
     print("=" * 60)
 
-    download_plan, plan_stats = build_download_plan(all_codes, global_latest_time, default_start_date, time_end_date)
+    download_plan, plan_stats = build_download_plan(all_codes, latest_time_map, default_start_date, time_end_date)
     pending_total = sum(len(codes) for codes in download_plan.values())
     print(
         "增量计划: "
@@ -574,6 +599,7 @@ def main() -> None:
         )
         print(f"下载起点分组(前5): {plan_preview}")
     failed_batches: list[dict[str, object]] = []
+    timed_out = False
     processed_count = 0
     touched_partitions: set[tuple[int, int]] = set()
 
@@ -629,6 +655,7 @@ def main() -> None:
                         print(f"  [OK] 成功处理 {len(returned_codes)} 个股票，累计 {processed_count}/{pending_total}")
                         time.sleep(REQUEST_SLEEP_SECONDS)
                     except Exception as exc:
+                        timed_out |= isinstance(exc, TimeoutError)
                         error_msg = str(exc)
                         print(f"  [FAIL] 批次最终失败: {error_msg}")
                         failed_batches.append(
@@ -686,7 +713,13 @@ def main() -> None:
         print(f"[WARN] 导出全市场股票代码失败: {exc}")
 
     print("=" * 60)
+    return int(timed_out)
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--qmt-batch-worker":
+        _run_qmt_batch_worker(Path(sys.argv[2]))
+        sys.exit(0)
+    exit_code = main()
+    refresh_used_indexes()
+    sys.exit(exit_code)

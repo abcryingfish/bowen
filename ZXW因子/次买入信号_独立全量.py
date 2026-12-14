@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# 总买入信号及相关因子 — 单文件独立运行版（合并自 MACD因子 / KDJ因子 / 抄底因子 / 总买入信号）
+# 次买入信号及相关因子 — 单文件独立运行版（合并自 MACD因子 / KDJ因子 / 抄底因子 / 次买入信号）
 # 不依赖同目录其它 py 模块；请勿与旧模块混用同名文件同时 import 冲突。
 
 from __future__ import annotations
@@ -39,25 +39,39 @@ def _to_frame(x: Any, index: pd.Index, columns: pd.Index, dtype: Any = None) -> 
 TOTAL_BUY_SIGNAL_ADJUSTED_HOLD_DAYS = 4
 
 
-def _extend_binary_signal_hold(raw: pd.DataFrame, hold_days: int = TOTAL_BUY_SIGNAL_ADJUSTED_HOLD_DAYS) -> pd.DataFrame:
+def _extend_binary_signal_hold(
+    raw: pd.DataFrame,
+    hold_days: int = TOTAL_BUY_SIGNAL_ADJUSTED_HOLD_DAYS,
+    *,
+    initial_states: dict[str, list[int]] | None = None,
+    final_states: dict[str, list[int]] | None = None,
+) -> pd.DataFrame:
     """原始出信号日之后 hold_days 个交易日保持为 1；延长期内再次出信号不续期。"""
     if hold_days <= 0:
-        return (raw > 0).astype(float)
-    raw_bool = (raw > 0).fillna(False)
+        return (raw > 0).astype(float).where(raw.notna())
     out = pd.DataFrame(0.0, index=raw.index, columns=raw.columns, dtype=float)
     for col in raw.columns:
-        remaining = 0
+        possible_remaining = set((initial_states or {}).get(col, [0]))
+        if (not possible_remaining or any(type(value) is not int or value < 0 or value > hold_days
+                                           for value in possible_remaining)):
+            raise ValueError(f"总买入延续状态损坏: {col}")
         values: list[float] = []
-        for is_raw in raw_bool[col].to_numpy():
-            if remaining > 0:
-                values.append(1.0)
-                remaining -= 1
-            elif is_raw:
-                values.append(1.0)
-                remaining = hold_days
-            else:
-                values.append(0.0)
+        for observed in raw[col].to_numpy(dtype=float):
+            possible_hits = (False, True) if not np.isfinite(observed) else (observed > 0,)
+            next_remaining, outputs = set(), set()
+            for remaining in possible_remaining:
+                if remaining > 0:
+                    next_remaining.add(remaining - 1)
+                    outputs.add(1.0)
+                else:
+                    for is_raw in possible_hits:
+                        next_remaining.add(hold_days if is_raw else 0)
+                        outputs.add(float(is_raw))
+            values.append(next(iter(outputs)) if len(outputs) == 1 else np.nan)
+            possible_remaining = next_remaining
         out[col] = values
+        if final_states is not None:
+            final_states[col] = sorted(possible_remaining)
     return out
 
 
@@ -1444,7 +1458,7 @@ def build_bottom_fishing_factor_bundle(
     }
 
 
-# === 总买入信号 ===
+# === 次买入信号 ===
 
 def _align(
     df: pd.DataFrame,
@@ -1484,8 +1498,13 @@ def build_total_buy_signal_bundle(
     L: pd.DataFrame,
     C: pd.DataFrame,
     V: pd.DataFrame | None = None,
+    precomputed_factors: dict[str, pd.DataFrame] | None = None,
+    *,
+    hold_initial_states: dict[str, dict[str, list[int]]] | None = None,
+    hold_final_states: dict[str, dict[str, list[int]]] | None = None,
+    hold_raw_outputs: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
-    """当 MAC总、KDJ信号、抄底总分 同时为「有信号」时，生成总买入信号。
+    """当 MAC总、KDJ信号、抄底总分 同时为「有信号」时，生成次买入信号。
 
     - MAC总 ``mac_total``：分档 0～4，>0 视为有信号
     - KDJ信号 ``r_condition``：J<30 为 True
@@ -1500,20 +1519,28 @@ def build_total_buy_signal_bundle(
     t0 = time.perf_counter() if debug_timing else 0.0
 
     if _EXT_BUNDLES_AVAILABLE and not use_local_impl:
-        bottom_bundle = _ext_build_bottom_fishing_factor_bundle(O, H, L, C)
-        kdj_bundle = _ext_build_kdj_factor_bundle(O, H, L, C)
-        d_bundle = _ext_build_d_class_factor_bundle(O, H, L, C)
+        bottom_bundle = None if precomputed_factors and "bottom_fishing_score" in precomputed_factors else _ext_build_bottom_fishing_factor_bundle(O, H, L, C)
+        kdj_bundle = None if precomputed_factors and "r_condition" in precomputed_factors else _ext_build_kdj_factor_bundle(O, H, L, C)
+        d_bundle = None if precomputed_factors and "mac_total" in precomputed_factors else _ext_build_d_class_factor_bundle(O, H, L, C)
     else:
-        bottom_bundle = build_bottom_fishing_factor_bundle(O, H, L, C)
-        kdj_bundle = build_kdj_factor_bundle(O, H, L, C)
-        d_bundle = build_d_class_factor_bundle(O, H, L, C)
+        bottom_bundle = None if precomputed_factors and "bottom_fishing_score" in precomputed_factors else build_bottom_fishing_factor_bundle(O, H, L, C)
+        kdj_bundle = None if precomputed_factors and "r_condition" in precomputed_factors else build_kdj_factor_bundle(O, H, L, C)
+        d_bundle = None if precomputed_factors and "mac_total" in precomputed_factors else build_d_class_factor_bundle(O, H, L, C)
     t1 = time.perf_counter() if debug_timing else 0.0
 
     bottom_fishing_score = _align(
-        bottom_bundle["factor_dfs"]["bottom_fishing_score"], index, columns
+        precomputed_factors["bottom_fishing_score"] if precomputed_factors and "bottom_fishing_score" in precomputed_factors else bottom_bundle["factor_dfs"]["bottom_fishing_score"], index, columns
     ).astype(float)
-    r_condition = _align(kdj_bundle["factor_dfs"]["r_condition"], index, columns)
-    mac_total = _align(d_bundle["factor_dfs"]["mac_total"], index, columns).astype(float)
+    r_condition = _align(
+        precomputed_factors["r_condition"] if precomputed_factors and "r_condition" in precomputed_factors else kdj_bundle["factor_dfs"]["r_condition"],
+        index,
+        columns,
+    )
+    mac_total = _align(
+        precomputed_factors["mac_total"] if precomputed_factors and "mac_total" in precomputed_factors else d_bundle["factor_dfs"]["mac_total"],
+        index,
+        columns,
+    ).astype(float)
 
     mac_signal = mac_total > 0
     kdj_signal = r_condition.fillna(False).astype(bool)
@@ -1523,9 +1550,31 @@ def build_total_buy_signal_bundle(
     raw_total_buy_signal = base_signal.astype(float)
 
     single_peak_best_signal = pd.DataFrame(False, index=index, columns=columns)
-    concentration_total = pd.DataFrame(0.0, index=index, columns=columns)
-    chip_peak_score = pd.DataFrame(0.0, index=index, columns=columns)
-    if V is not None and _CHIP_BUNDLE_AVAILABLE:
+    single_peak_best = pd.DataFrame(np.nan, index=index, columns=columns)
+    concentration_total = pd.DataFrame(np.nan, index=index, columns=columns)
+    chip_peak_score = pd.DataFrame(np.nan, index=index, columns=columns)
+    has_precomputed_chip = bool(
+        precomputed_factors
+        and "concentration_total_score" in precomputed_factors
+        and "chip_peak_score" in precomputed_factors
+    )
+    if has_precomputed_chip:
+        concentration_total = _align(
+            precomputed_factors["concentration_total_score"], index, columns
+        ).astype(float)
+        chip_peak_score = _align(
+            precomputed_factors["chip_peak_score"], index, columns
+        ).astype(float)
+        single_peak_best = _align(
+            precomputed_factors.get("single_peak_best", pd.DataFrame(np.nan, index=index, columns=columns)),
+            index,
+            columns,
+        ).astype(float)
+        single_peak_best_signal = single_peak_best > 0.0
+
+        raw_total_buy_signal += (base_signal & (concentration_total > 0)).astype(float)
+        raw_total_buy_signal += (base_signal & (chip_peak_score > 0)).astype(float)
+    elif V is not None and _CHIP_BUNDLE_AVAILABLE:
         chip_bundle = _ext_build_chip_structure_factor_bundle(
             H=H,
             L=L,
@@ -1555,21 +1604,52 @@ def build_total_buy_signal_bundle(
         raw_total_buy_signal += (base_signal & (chip_peak_score > 0)).astype(float)
 
     total_buy_signal = (raw_total_buy_signal >= 2.0).astype(float)
+    # 三值资格：已知否定条件可确定为0；缺失依赖可能改变结果时保留未知。
+    base_false = ((mac_total.notna() & (mac_total <= 0))
+                  | (r_condition.notna() & ~r_condition.fillna(False).astype(bool))
+                  | (bottom_fishing_score.notna() & (bottom_fishing_score <= 0)))
+    base_unknown = ~(base_signal | base_false)
+    chip_positive = (concentration_total > 0) | (chip_peak_score > 0)
+    chip_unknown = (concentration_total.isna() | chip_peak_score.isna()) & ~chip_positive
+    total_buy_signal = total_buy_signal.mask((base_unknown & (chip_positive | chip_unknown))
+                                            | (base_signal & chip_unknown))
     super_strong_bottom = (
         (total_buy_signal > 0.0) & single_peak_best_signal.fillna(False)
     ).astype(float)
+    super_strong_bottom = super_strong_bottom.mask(
+        (total_buy_signal.isna() & ~(single_peak_best.notna() & (single_peak_best <= 0)))
+        | ((total_buy_signal > 0) & single_peak_best.isna()))
 
-    # 总买入信号改 = 总买入信号 AND 筹码单峰优；出信号后再延长 4 个交易日（延长期内不续期）
+    # 总买入信号改 = 次买入信号 AND 筹码单峰优；出信号后再延长 4 个交易日（延长期内不续期）
     total_buy_signal_adjusted_raw = (
         (total_buy_signal > 0.0) & single_peak_best_signal.fillna(False)
     ).astype(float)
-    total_buy_signal_adjusted = _extend_binary_signal_hold(total_buy_signal_adjusted_raw)
+    total_buy_signal_adjusted_raw = super_strong_bottom.copy()
+    hold_initial_states = hold_initial_states or {}
+    adjusted_final = {} if hold_final_states is not None else None
+    no_concentration_final = {} if hold_final_states is not None else None
+    total_buy_signal_adjusted = _extend_binary_signal_hold(
+        total_buy_signal_adjusted_raw,
+        initial_states=hold_initial_states.get("total_buy_signal_adjusted"),
+        final_states=adjusted_final,
+    )
     total_buy_signal_adjusted_no_concentration_raw = (
         base_signal & single_peak_best_signal.fillna(False)
     ).astype(float)
+    total_buy_signal_adjusted_no_concentration_raw = total_buy_signal_adjusted_no_concentration_raw.mask(
+        (base_unknown & ~(single_peak_best.notna() & (single_peak_best <= 0)))
+        | (base_signal & single_peak_best.isna()))
     total_buy_signal_adjusted_no_concentration = _extend_binary_signal_hold(
-        total_buy_signal_adjusted_no_concentration_raw
+        total_buy_signal_adjusted_no_concentration_raw,
+        initial_states=hold_initial_states.get("total_buy_signal_adjusted_no_concentration"),
+        final_states=no_concentration_final,
     )
+    if hold_final_states is not None:
+        hold_final_states["total_buy_signal_adjusted"] = adjusted_final
+        hold_final_states["total_buy_signal_adjusted_no_concentration"] = no_concentration_final
+    if hold_raw_outputs is not None:
+        hold_raw_outputs["total_buy_signal_adjusted"] = total_buy_signal_adjusted_raw
+        hold_raw_outputs["total_buy_signal_adjusted_no_concentration"] = total_buy_signal_adjusted_no_concentration_raw
 
     factor_dfs: dict[str, pd.DataFrame] = {
         "total_buy_signal": total_buy_signal.astype(float),
@@ -1578,7 +1658,7 @@ def build_total_buy_signal_bundle(
         "super_strong_bottom": super_strong_bottom.astype(float),
     }
     factor_name_map: dict[str, str] = {
-        "总买入信号": "total_buy_signal",
+        "次买入信号": "total_buy_signal",
         "总买入信号改": "total_buy_signal_adjusted",
         "总买入信号改(不包集中总)": "total_buy_signal_adjusted_no_concentration",
         "总买入超强底": "super_strong_bottom",
@@ -1591,7 +1671,7 @@ def build_total_buy_signal_bundle(
     if debug_timing:
         t2 = time.perf_counter()
         print(
-            f"[总买入信号] factors={((t1 - t0) * 1000):.2f}ms combine={((t2 - t1) * 1000):.2f}ms "
+            f"[次买入信号] factors={((t1 - t0) * 1000):.2f}ms combine={((t2 - t1) * 1000):.2f}ms "
             f"total={((t2 - t0) * 1000):.2f}ms backend={'external' if (_EXT_BUNDLES_AVAILABLE and not use_local_impl) else 'local'}"
         )
     return result
@@ -1614,12 +1694,25 @@ if __name__ == '__main__':
 
 
 BUNDLE_ID = "total_buy_signal"
+FACTOR_NAME_MAP: dict[str, str] = {
+    "次买入信号": "total_buy_signal",
+    "总买入信号改": "total_buy_signal_adjusted",
+    "总买入信号改(不包集中总)": "total_buy_signal_adjusted_no_concentration",
+    "总买入超强底": "super_strong_bottom",
+}
 FACTOR_LOOKBACK_DAYS: dict[str, int] = {
     "total_buy_signal": 1300,
     "total_buy_signal_adjusted": 1300,
     "total_buy_signal_adjusted_no_concentration": 1300,
     "super_strong_bottom": 1300,
 }
+
+
+def get_factor_catalog() -> dict[str, object]:
+    return {
+        "bundle_id": BUNDLE_ID,
+        "factor_name_map": dict(FACTOR_NAME_MAP),
+    }
 
 
 def get_factor_lookback_config() -> dict[str, object]:

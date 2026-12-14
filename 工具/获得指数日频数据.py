@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """指数日频数据下载。
 
-每次运行：扫描本地 parquet 得到各指数最新交易日，再用 xtquant 下载并读取
+每次运行：从分区索引读取各指数最新交易日，再用 xtquant 下载并读取
 1d K 线，输出保持原 Insight 版本的 index_data_daily 分区和字段语义。
 
 默认指数：000001.SH（上证指数）、399001.SZ（深证成指）。
@@ -15,7 +15,13 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import duckdb
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
+
 import pandas as pd
 import polars as pl
 from xtquant import xtdata
@@ -86,6 +92,19 @@ def _is_readable_parquet(path: Path) -> bool:
         return False
 
 
+def append_daily_rows(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    """保留旧值和旧NULL，仅接纳各证券已存末次时刻之后的行。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
+
+
 def rebuild_merged_parquets(
     base_dir: str,
     touched_partitions: set[tuple[int, int]],
@@ -109,10 +128,10 @@ def rebuild_merged_parquets(
             continue
 
         try:
-            merged_df = pl.concat(
-                [pl.scan_parquet(str(path)) for path in input_files],
-                how="diagonal_relaxed",
-            ).collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_daily_rows(old, new)
             if transform_merged is not None:
                 merged_df = transform_merged(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
@@ -145,41 +164,7 @@ def format_xtquant_day(value: datetime) -> str:
 
 
 def scan_latest_downloaded_times(base_dir: str) -> dict[str, datetime]:
-    """扫描本地 parquet，返回每个指数已下载到的最新交易日。"""
-    latest_time_map: dict[str, datetime] = {}
-    if not os.path.exists(base_dir):
-        return latest_time_map
-
-    parquet_pattern = os.path.join(
-        base_dir,
-        "year=*",
-        "month=*",
-        MERGED_FILE_NAME,
-    ).replace("\\", "/")
-    try:
-        print("正在扫描已下载的数据，请稍候...")
-        query = f"""
-        SELECT
-            UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-            MAX(CAST(time AS TIMESTAMP)) AS latest_time
-        FROM read_parquet('{parquet_pattern}')
-        WHERE htsc_code IS NOT NULL
-          AND time IS NOT NULL
-        GROUP BY 1
-        """
-        latest_df = duckdb.query(query).df()
-        if latest_df.empty:
-            return latest_time_map
-
-        latest_df["latest_time"] = pd.to_datetime(latest_df["latest_time"]).dt.floor("D")
-        for _, row in latest_df.iterrows():
-            latest_time_map[normalize_code(row["htsc_code"])] = row["latest_time"].to_pydatetime()
-
-        print(f"发现已下载 {len(latest_time_map)} 个指数的历史数据。")
-    except Exception as exc:
-        print(f"未发现有效历史数据或读取异常，将按全量起始日处理: {exc}")
-
-    return latest_time_map
+    return latest_times(base_dir)
 
 
 def resolve_start_date(
@@ -294,6 +279,7 @@ def fetch_index_kline_with_retry(
             result = normalize_xtquant_index_daily_dataframe(data.get(code), code)
             if result.empty:
                 return None
+            result = result.loc[result["time"].between(time_start_date, time_end_date)]
             return result
         except Exception as exc:
             retry_count += 1
@@ -408,3 +394,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

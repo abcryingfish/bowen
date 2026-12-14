@@ -7,9 +7,11 @@ import sys
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import polars as pl
 import pandas as pd
+import pytest
 
 
 ROOT = Path(__file__).resolve().parent
@@ -184,11 +186,11 @@ def test_resolve_completed_end_date_uses_1530_boundary():
     assert monday_before.isoformat() == "2026-07-17"
 
 
-def test_resolve_fetch_start_overlaps_last_saved_day():
+def test_resolve_fetch_start_only_requests_dates_after_last_saved_day():
     module = load_module()
 
     assert module.resolve_fetch_start(None, "2010-01-01").isoformat() == "2010-01-01"
-    assert module.resolve_fetch_start(datetime(2026, 7, 14), "2010-01-01").isoformat() == "2026-07-14"
+    assert module.resolve_fetch_start(datetime(2026, 7, 14), "2010-01-01").isoformat() == "2026-07-15"
 
 
 def test_normalize_repairs_provider_index_ohlc_bounds():
@@ -216,7 +218,7 @@ def test_normalize_repairs_provider_index_ohlc_bounds():
     assert normalized["low"].item() == 993.43
 
 
-def test_save_partitioned_replaces_same_key_and_preserves_other_codes(tmp_path: Path):
+def test_save_partitioned_preserves_existing_key_and_other_codes(tmp_path: Path):
     module = load_module()
     old = pl.DataFrame(
         {
@@ -245,7 +247,7 @@ def test_save_partitioned_replaces_same_key_and_preserves_other_codes(tmp_path: 
 
     merged = pl.read_parquet(month_dir / "merged.parquet").sort(["time", "htsc_code"])
     assert len(merged) == 2
-    assert merged.filter(pl.col("htsc_code") == "881121.THS")["close"].item() == 11.5
+    assert merged.filter(pl.col("htsc_code") == "881121.THS")["close"].item() == 11.0
     assert merged.filter(pl.col("htsc_code") == "000001.SH")["close"].item() == 4100.0
     assert not list(month_dir.glob("part_*.parquet"))
 
@@ -301,7 +303,7 @@ def test_pipeline_passes_local_extraction_directly_to_research(monkeypatch, tmp_
     monkeypatch.setattr(
         module,
         "write_sector_exports",
-        lambda result, output_dir: calls.setdefault("export", result),
+        lambda result, output_dir, **options: calls.update(export=result, **options),
     )
     monkeypatch.setattr(
         module,
@@ -328,6 +330,7 @@ def test_pipeline_passes_local_extraction_directly_to_research(monkeypatch, tmp_
     module.run_pipeline(args)
 
     assert calls["export"] is extracted
+    assert calls["archive_root"] == Path(args.sector_base_dir) / "snapshot_archive"
     assert calls["daily_indices"] is extracted["level1_indices"]
     assert calls["research_members"]["股票代码"].tolist() == ["600000.SH"]
     assert calls["research_sectors"]["指数代码"].tolist() == ["881121"]
@@ -406,10 +409,10 @@ def test_partition_writer_overwrites_same_date_and_keeps_other_dates(tmp_path: P
     assert day_two["value"].to_list() == [3]
 
 
-def test_sector_csv_export_overwrites_previous_result(tmp_path: Path):
+def test_sector_csv_export_keeps_first_archive_each_day_and_updates_latest(tmp_path: Path):
     module = load_module()
 
-    def result(code: str) -> dict[str, object]:
+    def result(code: str, day: str = "2026-07-24") -> dict[str, object]:
         level_row = {
             "软件级别": "同花顺软件一级",
             "指数代码": code,
@@ -420,7 +423,9 @@ def test_sector_csv_export_overwrites_previous_result(tmp_path: Path):
         return {
             "level_rows": {
                 "同花顺软件一级": [level_row],
-                "同花顺软件二级": [],
+                "同花顺软件二级": [
+                    {**level_row, "软件级别": "同花顺软件二级", "指数代码": "884001"}
+                ],
             },
             "constituent_rows": [
                 {
@@ -430,15 +435,80 @@ def test_sector_csv_export_overwrites_previous_result(tmp_path: Path):
                     "股票代码": "600000.SH",
                 }
             ],
+            "snapshot_time": f"{day}T20:01:02+08:00",
         }
 
-    module.write_sector_exports(result("881001"), tmp_path)
-    module.write_sector_exports(result("881002"), tmp_path)
+    archive_root = tmp_path / "snapshot_archive"
+    module.write_sector_exports(result("881001"), tmp_path, archive_root=archive_root)
+    module.write_sector_exports(result("881002"), tmp_path, archive_root=archive_root)
+    members_path = tmp_path / module.CONSTITUENT_FILE
+    latest = pd.read_csv(members_path, dtype=str, encoding="utf-8-sig")
+    assert latest["指数代码"].tolist() == ["881002"]
+    module.write_sector_exports(result("881003", "2026-07-25"), tmp_path, archive_root=archive_root)
 
     sectors = pd.read_csv(tmp_path / "同花顺软件一级板块.csv", dtype=str, encoding="utf-8-sig")
     members = pd.read_csv(tmp_path / "同花顺软件板块成分股.csv", dtype=str, encoding="utf-8-sig")
-    assert sectors["指数代码"].tolist() == ["881002"]
-    assert members["指数代码"].tolist() == ["881002"]
+    assert sectors["指数代码"].tolist() == ["881003"]
+    assert members["指数代码"].tolist() == ["881003"]
+
+    day_one = archive_root / "date=2026-07-24"
+    assert [path.name for path in day_one.iterdir()] == ["ths.zip"]
+    with ZipFile(day_one / "ths.zip") as backup:
+        assert set(backup.namelist()) == {*module.LEVEL_FILES.values(), module.CONSTITUENT_FILE}
+        assert backup.testzip() is None
+        with backup.open(module.CONSTITUENT_FILE) as archived_members:
+            frame = pd.read_csv(archived_members, dtype=str, encoding="utf-8-sig")
+        assert frame["板块名称"].tolist() == ["测试板块"]
+        assert frame["指数代码"].tolist() == ["881001"]
+
+    (next_day,) = (archive_root / "date=2026-07-25").iterdir()
+    assert next_day.name == "ths.zip"
+    with ZipFile(next_day) as backup:
+        for filename in backup.namelist():
+            assert backup.read(filename) == (tmp_path / filename).read_bytes()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pipeline_archives_classification_before_daily_update_failure(monkeypatch, tmp_path, dry_run):
+    module = load_module()
+    level_row = {
+        "软件级别": "同花顺软件一级",
+        "指数代码": "881001",
+        "板块名称": "测试行业",
+        "成分股数量": 1,
+        "history_fetch_status": "成功",
+    }
+    extracted = {
+        "level_rows": {"同花顺软件一级": [level_row], "同花顺软件二级": []},
+        "constituent_rows": [{**level_row, "股票代码": "600000.SH"}],
+        "level1_indices": [],
+        "snapshot_date": "2026-12-06",
+        "snapshot_time": "2026-12-06T13:03:35+08:00",
+    }
+    monkeypatch.setattr(module, "extract_ths_sector_data", lambda **kwargs: extracted)
+
+    def fail_daily_update(*args):
+        raise RuntimeError("行情下载失败")
+
+    monkeypatch.setattr(module, "run_level1_daily_update", fail_daily_update)
+    args = SimpleNamespace(
+        ths_root=tmp_path,
+        output_dir=tmp_path / "latest",
+        secondary_export=tmp_path / "Table.xlsx",
+        history_workers=1,
+        sector_base_dir=tmp_path,
+        analysis_date="2026-12-04",
+        dry_run=dry_run,
+    )
+    with pytest.raises(RuntimeError, match="行情下载失败"):
+        module.run_pipeline(args)
+
+    archives = list((tmp_path / "snapshot_archive").glob("date=*/*.zip"))
+    if dry_run:
+        assert archives == []
+    else:
+        (archive,) = archives
+        assert archive.parent.name == "date=2026-12-06"
 
 
 def test_combined_entry_exposes_ths_stage_and_argument_passthrough():

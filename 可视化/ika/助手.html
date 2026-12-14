@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>博闻助手 · 本地对话</title>
+<style>
+*{box-sizing:border-box}html,body{height:100%;margin:0;background:transparent;color:#d1d4dc;font-family:"Microsoft YaHei",system-ui,sans-serif}
+body{padding:5px}button,textarea{font:inherit}button{cursor:pointer}button:focus-visible,textarea:focus-visible{outline:2px solid #4da3ff;outline-offset:2px}
+.headpiece{position:relative;height:100%;border-radius:12px;border:1px solid #2a3140;background:#131722;display:flex;flex-direction:column;box-shadow:0 10px 36px rgba(4,12,32,.55)}
+.horn{display:none}
+header{display:flex;align-items:center;gap:10px;padding:13px 15px;border-bottom:1px solid #2a2e39;background:linear-gradient(110deg,#1e222d,#171b24);border-radius:11px 11px 0 0}
+.face{position:relative;width:28px;height:28px;flex:none;border:1px solid rgba(77,163,255,.45);border-radius:50%;background:linear-gradient(145deg,#1d3557,#131722)}
+.face:before,.face:after{content:"";position:absolute;bottom:6px;width:3px;border-radius:2px;background:#93c5fd}.face:before{left:9px;height:7px}.face:after{right:9px;height:12px}
+h1{font-size:17px;margin:0}small{font-size:11px;color:#9ca3af}header button{margin-left:auto;background:#1e222d;color:#d1d4dc;border:1px solid #2d3442;border-radius:7px;font-size:12px;padding:5px 8px}
+#scroll{flex:1;overflow:auto;min-height:0;overscroll-behavior:contain;padding:14px 13px 4px}.welcome{margin:7px 0;color:#d1d4dc;font-size:14px;line-height:1.65}
+.suggest{display:block;text-align:left;padding:7px 10px;margin:7px 0;background:#1e222d;border:1px solid #2d3442;color:#d1d4dc;border-radius:8px;font-size:12px}.suggest:hover{border-color:#2962ff;background:#252a38}
+.msg{margin-bottom:12px;font-size:14px;line-height:1.6;overflow-wrap:anywhere}.who{font-size:11px;color:#9ca3af;margin-bottom:3px}.content{display:inline-block;white-space:pre-wrap;padding:7px 10px;border-radius:8px;background:#1a1f2a}.user{text-align:right}.user .content{background:#1d3350;text-align:left}.source{margin:4px 0;color:#9ca3af;font-size:11px}
+#feedback{padding:0 14px;color:#9ca3af;font-size:12px;line-height:1.6}#retry{color:#60a5fa;border:0;background:none;text-decoration:underline;font-size:12px}
+form{border-top:1px solid #2a2e39;padding:10px;display:flex;align-items:flex-end;gap:7px;background:#171b24;border-radius:0 0 11px 11px}textarea{flex:1;min-width:0;resize:none;border:1px solid #2d3442;border-radius:8px;padding:8px 9px;color:#d1d4dc;background:#12161e;font-size:14px;line-height:1.45}
+#send{border:0;border-radius:8px;background:#2962ff;color:#fff;font-weight:650;padding:9px 12px}#send:disabled{opacity:.55}button:hover{filter:brightness(1.14)}
+</style>
+<style>
+.model-bar{display:flex;align-items:center;flex:1;justify-content:flex-end;gap:4px;min-width:0;font-size:12px;color:#9ca3af}
+.model-bar select,.setup input{min-width:0;border:1px solid #2d3442;background:#171b24;color:#d1d4dc;border-radius:6px;padding:5px;font:inherit}.model-bar select{flex:1;width:0}
+.model-bar button,.setup button{border:1px solid #2d3442;border-radius:6px;background:#1e222d;color:#d1d4dc;padding:5px 8px;font:inherit}
+header{gap:6px;padding:9px 10px}header h1,header button{white-space:nowrap}header button{margin-left:0}
+.model-bar select{max-width:150px;cursor:pointer}.model-bar button{padding:4px 5px}
+@media(max-width:370px){header .face,header small{display:none}header h1{font-size:15px}}
+.setup{display:block;flex:1;min-height:0;overflow:auto;padding:10px 14px;font-size:13px;border:0}
+.setup label{display:block;margin:0 0 7px}.setup input{display:block;margin-top:3px;width:100%;font-size:13px;padding:6px 8px}
+.setup #model-test{background:#2962ff;color:#fff;border-color:#2962ff;font-weight:bold}
+.setup button:disabled{opacity:.55}.setup .saved{display:flex;align-items:center;gap:8px;padding:4px 0}.saved span{flex:1;min-width:0;overflow-wrap:anywhere}
+#model-result{margin:6px 0;color:#93c5fd;overflow-wrap:anywhere}#saved-title{margin:9px 0 2px;font-size:12px;color:#9ca3af}
+.headpiece.configuring #scroll,.headpiece.configuring #form,.headpiece.configuring #feedback,[hidden]{display:none!important}
+.research-chart{display:block;width:100%;height:auto;border:1px solid #2d3442;border-radius:8px;margin:7px 0}
+.movable header{cursor:grab;touch-action:none;user-select:none}.movable header:active{cursor:grabbing}
+.size-grip{position:absolute;width:19px;height:19px;touch-action:none;z-index:1}
+.size-grip[data-corner^="n"]{top:-3px}.size-grip[data-corner^="s"]{bottom:-3px}
+.size-grip[data-corner$="w"]{left:-3px}.size-grip[data-corner$="e"]{right:-3px}
+.size-grip[data-corner="nw"],.size-grip[data-corner="se"]{cursor:nwse-resize}
+.size-grip[data-corner="ne"],.size-grip[data-corner="sw"]{cursor:nesw-resize}
+.size-grip[data-corner="se"]:after{content:"";position:absolute;right:6px;bottom:6px;width:8px;height:8px;border-right:2px solid #60a5fa;border-bottom:2px solid #60a5fa}
+</style>
+</head>
+<body>
+<section class="headpiece" role="dialog" aria-labelledby="title"><i class="horn left" aria-hidden="true"></i><i class="horn right" aria-hidden="true"></i>
+<header><span class="face" aria-hidden="true"></span><div><h1 id="title">博闻助手</h1></div>
+<div class="model-bar"><button type="button" id="model-settings" aria-expanded="false" aria-controls="model-setup" aria-label="模型设置" title="模型设置">⚙</button><select id="active-model" aria-label="选择模型"></select></div>
+<button id="close" type="button">关闭并清空</button></header>
+<form class="setup" id="model-setup" hidden>
+  <label>接口地址<input id="model-url" type="url" placeholder="https://服务地址/v1" required maxlength="2048" spellcheck="false"></label>
+  <label>API 密钥<input id="model-key" type="password" autocomplete="off" required maxlength="4096" placeholder="输入 API 密钥"></label>
+  <label>模型名<input id="model-name" type="text" required maxlength="256" placeholder="服务商提供的模型 ID" spellcheck="false"></label>
+  <button id="model-test" type="submit">测试连接并保存</button>
+  <div id="model-result" role="status" aria-live="polite"></div>
+  <p id="saved-title" hidden>已保存的模型</p><div id="saved-models"></div>
+</form>
+<div id="scroll"><div id="welcome"><p class="welcome">想查哪只股票，或接着聊点什么？</p>
+<button class="suggest" type="button">画贵州茅台最近30个交易日的收盘价走势图</button><button class="suggest" type="button">有哪些本地数据？</button><button class="suggest" type="button">今天的盘中信号概况</button></div><div id="log" role="log" aria-live="polite"></div></div>
+<div id="feedback"><span id="status" role="status"></span> <button type="button" id="retry" hidden>重试</button></div>
+<form id="form"><textarea id="input" rows="2" maxlength="1200" aria-label="对话内容" placeholder="输入问题，Enter 发送"></textarea><button id="send" type="submit">发送</button></form></section>
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const key = 'hong-local-chat-v1';
+  function enableWindowDrag(frame) {
+    const panel = document.querySelector('.headpiece'), header = panel.querySelector('header');
+    const geometryKey = 'bowen-window-geometry-v1';
+    panel.classList.add('movable');
+    header.title = '拖动标题栏移动窗口，拖动四角调整大小';
+    let geometry, drag;
+    function apply(rect) {
+      const maxW = Math.max(1, parent.innerWidth - 8), maxH = Math.max(1, parent.innerHeight - 8);
+      const width = Math.min(maxW, Math.max(275, rect.width)), height = Math.min(maxH, Math.max(280, rect.height));
+      const left = Math.max(4, Math.min(maxW + 4 - width, rect.left)), top = Math.max(4, Math.min(maxH + 4 - height, rect.top));
+      geometry = {left, top, width, height};
+      frame.dataset.positioned = 'true';
+      Object.assign(frame.style, {left:left+'px', top:top+'px', width:width+'px', height:height+'px', bottom:'auto', right:'auto'});
+    }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(geometryKey));
+      if (saved && ['left','top','width','height'].every(k => Number.isFinite(saved[k]))) apply(saved);
+    } catch (_) {}
+    for (const corner of ['nw','ne','sw','se']) {
+      const grip = document.createElement('span'); grip.className = 'size-grip'; grip.dataset.corner = corner;
+      grip.title = '拖动调整窗口大小'; panel.append(grip);
+    }
+    panel.addEventListener('pointerdown', event => {
+      if (drag || event.button !== 0 || event.target.closest('button,input,select,textarea')) return;
+      const handle = event.target.closest('header,.size-grip');
+      if (!handle) return;
+      drag = {id:event.pointerId, x:event.screenX, y:event.screenY, rect:frame.getBoundingClientRect(), corner:handle.dataset.corner};
+      handle.setPointerCapture(event.pointerId); event.preventDefault();
+    });
+    panel.addEventListener('pointermove', event => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.screenX-drag.x, dy = event.screenY-drag.y, r = drag.rect, c = drag.corner;
+      if (!c) { apply({left:r.left+dx, top:r.top+dy, width:r.width, height:r.height}); return; }
+      const west = c.endsWith('w'), north = c.startsWith('n');
+      const minW = Math.min(275, parent.innerWidth-8), minH = Math.min(280, parent.innerHeight-8);
+      const left = west ? Math.max(4, Math.min(r.right-minW, r.left+dx)) : r.left;
+      const top = north ? Math.max(4, Math.min(r.bottom-minH, r.top+dy)) : r.top;
+      const right = west ? r.right : Math.min(parent.innerWidth-4, Math.max(left+minW, r.right+dx));
+      const bottom = north ? r.bottom : Math.min(parent.innerHeight-4, Math.max(top+minH, r.bottom+dy));
+      apply({left, top, width:right-left, height:bottom-top});
+    });
+    function endDrag(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      drag = null;
+      if (geometry) sessionStorage.setItem(geometryKey, JSON.stringify(geometry));
+    }
+    for (const name of ['pointerup','pointercancel','lostpointercapture']) panel.addEventListener(name,endDrag);
+    const fit = () => { if (geometry) apply(geometry); };
+    parent.addEventListener('resize', fit);
+    window.addEventListener('pagehide', () => parent.removeEventListener('resize', fit), {once:true});
+  }
+  if (window.frameElement?.id === 'hong-chat-frame') enableWindowDrag(window.frameElement);
+  let chat = {messages:[], draft:''}, controller = null, disposed = false;
+  const profilePrefix = 'hong-model-v1:';
+  const activeKey = 'hong-active-model-v1';
+  let testing = null;
+  function profiles() {
+    const items = [];
+    for (const id of Object.keys(localStorage).filter(key => key.startsWith(profilePrefix))) {
+      try {
+        const item = JSON.parse(localStorage.getItem(id));
+        if (item?.profile && item?.model && item?.endpoint) items.push({...item,id});
+      } catch (_) {}
+    }
+    return items.sort((a,b) => a.model.localeCompare(b.model) || a.endpoint.localeCompare(b.endpoint));
+  }
+  function activeProfile() {
+    return profiles().find(item => item.id === localStorage.getItem(activeKey));
+  }
+  function showSetup(open) {
+    el('model-setup').hidden = !open;
+    document.querySelector('.headpiece').classList.toggle('configuring', open);
+    el('model-settings').textContent = open ? '↩' : '⚙';
+    el('model-settings').title = open ? '返回对话' : '模型设置';
+    el('model-settings').setAttribute('aria-label', el('model-settings').title);
+    el('model-settings').setAttribute('aria-expanded', String(open));
+    chat.setupOpen = open;
+    save();
+  }
+  function renderProfiles() {
+    const items = profiles();
+    const select = el('active-model');
+    select.replaceChildren(new Option('选择模型', ''));
+    el('saved-models').replaceChildren();
+    for (const item of items) {
+      const url = new URL(item.endpoint);
+      const sameHostModel = items.filter(other => other.model === item.model && new URL(other.endpoint).host === url.host);
+      const label = item.model + ' · ' + (sameHostModel.length > 1 ? url.host + url.pathname + url.search : url.host);
+      const option = new Option(label, item.id); option.title = item.endpoint;
+      select.add(option);
+      const row = document.createElement('div'); row.className = 'saved';
+      const name = document.createElement('span'); name.textContent = label; name.title = item.endpoint;
+      const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '删除';
+      remove.setAttribute('aria-label', '删除 ' + label);
+      remove.addEventListener('click', () => {
+        if (!confirm('删除已保存的模型配置“' + label + '”？')) return;
+        localStorage.removeItem(item.id);
+        if (localStorage.getItem(activeKey) === item.id) localStorage.removeItem(activeKey);
+        renderProfiles();
+        el('model-result').textContent = '已删除 ' + item.model + '。';
+      });
+      row.append(name, remove); el('saved-models').append(row);
+    }
+    select.value = items.some(item => item.id === localStorage.getItem(activeKey)) ? localStorage.getItem(activeKey) : '';
+    el('saved-title').hidden = !items.length;
+  }
+  let assistantOrigin = location.origin;
+  async function assistantPost(route, payload, signal) {
+    const options = {method:'POST', headers:{'Content-Type':'application/json'}, signal,
+      keepalive:payload.action === 'forget', body:JSON.stringify(payload)};
+    let res = await fetch(assistantOrigin + '/local-research/' + route, options);
+    if (res.status === 404 && assistantOrigin === location.origin && ['http://127.0.0.1:8086','http://localhost:8086'].includes(location.origin)) {
+      assistantOrigin = 'http://' + location.hostname + ':8096';
+      res = await fetch(assistantOrigin + '/local-research/' + route, options);
+    }
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || '助手服务返回 HTTP ' + res.status);
+    return data;
+  }
+  el('active-model').addEventListener('change', () => {
+    const id = el('active-model').value;
+    if (id) localStorage.setItem(activeKey, id); else localStorage.removeItem(activeKey);
+    el('model-key').value = ''; el('model-result').textContent = '';
+    showSetup(!id);
+    el('status').textContent = id ? '当前模型：' + activeProfile().model : '';
+  });
+  el('model-settings').addEventListener('click', () => showSetup(el('model-setup').hidden));
+  el('model-setup').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (testing || disposed) return;
+    testing = new AbortController();
+    const timer = setTimeout(() => testing?.abort(), 150000);
+    el('model-test').disabled = true; el('active-model').disabled = true; el('model-settings').disabled = true;
+    const fields = ['model-url','model-key','model-name'].map(el);
+    fields.forEach(field => { field.readOnly = true; });
+    el('model-result').textContent = '正在使用所填模型测试对话连接…';
+    try {
+      const data = await assistantPost('model-test', {endpoint:fields[0].value.trim(), api_key:fields[1].value.trim(),
+        model:fields[2].value.trim()}, testing.signal);
+      if (disposed) return;
+      if (!data.profile || !data.endpoint || !data.model) throw new Error('服务未返回已验证的配置');
+      const id = profilePrefix + JSON.stringify([data.endpoint, data.model]);
+      localStorage.setItem(id, JSON.stringify({endpoint:data.endpoint,model:data.model,profile:data.profile}));
+      localStorage.setItem(activeKey, id); renderProfiles();
+      el('model-setup').reset(); el('model-result').textContent = '';
+      showSetup(false); el('status').textContent = '连接成功，已保存并使用 ' + data.model + '。';
+    } catch (error) {
+      if (!disposed) el('model-result').textContent = '连接未成功：' +
+        (error.name === 'AbortError' ? '测试超时' : error.message) + '。请检查填写的信息后重试。';
+    } finally {
+      clearTimeout(timer); testing = null; fields.forEach(field => { field.readOnly = false; });
+      el('model-test').disabled = false; el('active-model').disabled = false; el('model-settings').disabled = false;
+    }
+  });
+  window.addEventListener('storage', e => {
+    if (!e.key || e.key === activeKey || e.key.startsWith(profilePrefix)) renderProfiles();
+  });
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved && Array.isArray(saved.messages)) chat = saved;
+  } catch (_) {}
+  renderProfiles(); showSetup(chat.setupOpen ?? (!activeProfile() && !chat.messages.length));
+  function save() {
+    if (!disposed) sessionStorage.setItem(key, JSON.stringify(chat));
+  }
+  function chartImage(chart) {
+    const points = chart.points;
+    const values = points.map(p => p[1]).filter(Number.isFinite);
+    if (!values.length) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 680; canvas.height = 338;
+    const ctx = canvas.getContext('2d');
+    const left=112, right=652, top=60, bottom=280;
+    const min=Math.min(...values), max=Math.max(...values);
+    const pad=(max-min)*0.08 || Math.max(0.01,Math.abs(max)*0.02);
+    const low=min-pad, high=max+pad;
+    const y = n => bottom-(n-low)/(high-low)*(bottom-top);
+    const x = i => points.length===1 ? (left+right)/2 : left+i/(points.length-1)*(right-left);
+    ctx.fillStyle='#221e29'; ctx.fillRect(0,0,680,338);
+    ctx.fillStyle='#f7e5ef'; ctx.font='bold 23px "Microsoft YaHei",sans-serif';
+    ctx.fillText(chart.title,15,32,650);
+    ctx.font='20px "Microsoft YaHei",sans-serif'; ctx.textAlign='right';
+    for(let i=0;i<4;i++) {
+      const value=low+(high-low)*i/3, h=y(value);
+      ctx.fillStyle='#cabac8'; ctx.fillText(Number(value.toPrecision(5)).toString(),left-9,h+6,99);
+      ctx.strokeStyle='#4b404e';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(left,h);ctx.lineTo(right,h);ctx.stroke();
+    }
+    ctx.strokeStyle='#ffb49d';ctx.lineWidth=3;ctx.beginPath();
+    let connected=false;
+    points.forEach(([date,value],i)=>{
+      if(!Number.isFinite(value)){connected=false;return;}
+      if(connected)ctx.lineTo(x(i),y(value));else ctx.moveTo(x(i),y(value));
+      connected=true;
+    });
+    ctx.stroke();ctx.fillStyle='#ffb49d';
+    points.forEach((p,i)=>{if(Number.isFinite(p[1])){ctx.beginPath();ctx.arc(x(i),y(p[1]),2.4,0,2*Math.PI);ctx.fill();}});
+    ctx.fillStyle='#cabac8';ctx.textAlign='left';ctx.fillText(points[0][0],left,318);
+    if(points.length>1){ctx.textAlign='right';ctx.fillText(points.at(-1)[0],right,318);}
+    const img=document.createElement('img'); img.className='research-chart';
+    img.alt=chart.title+'，'+points[0][0]+' 至 '+points.at(-1)[0]+'，'+values.length+' 个有效值';
+    img.src=canvas.toDataURL('image/png');return img;
+  }
+  function addBubble(message) {
+    const wrap = document.createElement('div'); wrap.className = 'msg ' + message.role;
+    const who = document.createElement('div'); who.className = 'who'; who.textContent = message.role === 'user' ? '你' : '博闻助手';
+    const content = document.createElement('div'); content.className = 'content'; content.textContent = message.content;
+    wrap.append(who, content);
+    for (const chart of message.charts || []) {
+      const img = chartImage(chart);
+      if (img) wrap.append(img);
+    }
+    for (const source of message.sources || []) {
+      const note = document.createElement('div'); note.className = 'source'; note.textContent = '来源 · ' + source; wrap.append(note);
+    }
+    el('log').append(wrap); el('welcome').hidden = true; el('scroll').scrollTop = el('scroll').scrollHeight;
+  }
+  for (const message of chat.messages) addBubble(message);
+  el('input').value = chat.draft || '';
+  if (chat.pending) {
+    reply();
+  } else if (chat.messages.at(-1)?.role === 'user') {
+    el('status').textContent = '上条消息尚未收到回复。'; el('retry').hidden = false;
+  }
+  async function reply() {
+    if (controller || disposed) return;
+    controller = new AbortController();
+    const timer = setTimeout(() => controller?.abort(), 150000);
+    el('status').textContent = '正在查询并生成回复…'; el('send').disabled = true; el('retry').hidden = true;
+    el('active-model').disabled = true; el('model-settings').disabled = true;
+    const chosen = activeProfile();
+    try {
+      if (!chat.pending) {
+        const bytes = crypto.getRandomValues(new Uint8Array(16));
+        const pageWindow = parent.getNewSignalWindowContext?.();
+        if (pageWindow) chat.signalWindow = pageWindow;
+        chat.pending = {
+          id:Array.from(bytes, n => n.toString(16).padStart(2, '0')).join(''),
+          started:Date.now(), page:parent.document.title, code:parent.getDisplayedStockCode?.() || '',
+          signalWindow:pageWindow || chat.signalWindow,
+          profile:chosen?.profile || ''
+        };
+        save();
+      }
+      const pending = chat.pending;
+      const messages = chat.messages.slice(-21).map(({role,content}) => ({role,content}));
+      // 服务端凭同一个编号复用结果；长时间离开后只领取，避免重新发起模型调用。
+      const payload = Date.now() - pending.started >= 25 * 60 * 1000
+        ? {request_id:pending.id, action:'resume'}
+        : {request_id:pending.id, messages, page:pending.page, code:pending.code, profile:pending.profile,
+           signal_window:pending.signalWindow};
+      const data = await assistantPost('chat', payload, controller.signal);
+      if (disposed) return;
+      if (data.needs_profile || !data.reply) throw new Error(data.reply || '模型没有返回答复');
+      const message = {role:'assistant', content:data.reply, sources:data.sources || [], charts:data.charts || []};
+      chat.messages.push(message); finishPending(); addBubble(message); el('status').textContent = '';
+    } catch (error) {
+      if (!disposed) {
+        // 顶层导航可以先中断 fetch，再触发子页面的 pagehide。
+        // 保留未领取的请求编号，新页面或手动重试都能接回同一份回复。
+        if (error.name === 'AbortError' || error instanceof TypeError) {
+          el('status').textContent = error.name === 'AbortError' ? '等待回复超时，可点击重试。' : '连接中断，可点击重试。';
+          el('retry').hidden = false;
+          return;
+        }
+        finishPending();
+        el('status').textContent = error.name === 'AbortError' ? '回复超时。' : error.message;
+        el('retry').hidden = false;
+        el('model-result').textContent = el('status').textContent + '。可修改配置并重新测试。';
+        el('model-url').value = chosen?.endpoint || ''; el('model-name').value = chosen?.model || '';
+        el('model-key').value = '';
+        showSetup(true);
+      }
+    } finally {
+      clearTimeout(timer); controller = null; el('send').disabled = false;
+      el('active-model').disabled = false; el('model-settings').disabled = false;
+    }
+  }
+  function send(text) {
+    if (!text.trim() || controller || disposed) return;
+    if (chat.pending) finishPending();
+    const message = {role:'user', content:text.trim()};
+    chat.messages.push(message); chat.draft = ''; el('input').value = '';
+    save(); addBubble(message); reply();
+  }
+  el('form').addEventListener('submit', e => { e.preventDefault(); send(el('input').value); });
+  el('input').addEventListener('input', () => { chat.draft = el('input').value; save(); });
+  el('input').addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(el('input').value); }
+  });
+  document.querySelectorAll('.suggest').forEach(button => button.addEventListener('click', () => send(button.textContent)));
+  el('retry').addEventListener('click', reply);
+  function forgetReply(id) {
+    if (id) assistantPost('chat', {request_id:id, action:'forget'}).catch(() => {});
+  }
+  function finishPending() {
+    const id = chat.pending?.id;
+    delete chat.pending;
+    save();
+    forgetReply(id);
+  }
+  function closeChat() {
+    disposed = true; controller?.abort(); testing?.abort(); sessionStorage.removeItem(key);
+    sessionStorage.removeItem('hong-local-chat-open-v1');
+    forgetReply(chat.pending?.id);
+    parent.postMessage('hong-chat-close', location.origin);
+  }
+  el('close').addEventListener('click', closeChat);
+  window.addEventListener('pagehide', () => { disposed = true; controller?.abort(); testing?.abort(); });
+})();
+</script>
+</body>
+</html>

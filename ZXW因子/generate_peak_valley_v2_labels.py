@@ -98,7 +98,13 @@ def _write_batch_parts(
     output_path: str,
     start_date: pd.Timestamp,
     end_date: pd.Timestamp,
+    observed_keys: pd.MultiIndex | None = None,
 ) -> int:
+    # D28：旧行情可读取计算，事后标签仅允许落盘2026-04-30之后。
+    start_date = max(pd.Timestamp(start_date).floor("D"), pd.Timestamp("2026-05-01"))
+    end_date = pd.Timestamp(end_date).floor("D")
+    if start_date > end_date:
+        return 0
     written = 0
     for factor_key, factor_frame in factor_frames.items():
         if factor_frame.empty:
@@ -114,7 +120,14 @@ def _write_batch_parts(
             .melt(id_vars="time", var_name="htsc_code", value_name="value")
         )
         numeric = pd.to_numeric(long_df["value"], errors="coerce")
-        long_df = long_df.loc[np.isfinite(numeric)].copy()
+        if np.isinf(numeric).any():
+            raise FloatingPointError("事后标签存在无穷值，拒绝落盘")
+        if observed_keys is not None:
+            # D17：有真实行情但未确认的标签保留NULL，宽表补齐的空格不造记录。
+            keys = pd.MultiIndex.from_frame(long_df[list(observed_keys.names)])
+            long_df = long_df.loc[keys.isin(observed_keys)].copy()
+        elif numeric.isna().any():
+            raise ValueError("标签含未知结果，需提供真实行情observed_keys区分NULL与无K线空格")
         if long_df.empty:
             continue
         long_df["value"] = numeric.loc[long_df.index].astype(np.float32)
@@ -145,6 +158,10 @@ def generate_labels(
 ) -> dict[str, int]:
     start = pd.Timestamp(start_date).floor("D")
     end = pd.Timestamp(end_date).floor("D")
+    if start > end:
+        raise ValueError("start_date 不能晚于 end_date")
+    if end <= pd.Timestamp("2026-04-30"):
+        return {"codes": 0, "rows": 0, "factors": len(V2_FACTOR_NAME_MAP)}
     context_start = start - pd.Timedelta(days=120)
     con = duckdb.connect()
     frame = _load_market_frame(
@@ -166,7 +183,8 @@ def generate_labels(
             H=wide["high"], L=wide["low"], C=wide["close"]
         )
         rows = _write_batch_parts(
-            result["factor_dfs"], output_path=output_path, start_date=start, end_date=end
+            result["factor_dfs"], output_path=output_path, start_date=start, end_date=end,
+            observed_keys=pd.MultiIndex.from_frame(batch[["time", "htsc_code"]]),
         )
         total_rows += rows
         print(f"[V2 label] 批次 {offset + 1}-{offset + len(batch_codes)}/{len(codes)}，写入={rows}")

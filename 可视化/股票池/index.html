@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>股票池 · 量化研究工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../shared/edge_float.css?v=20261202-site-nav">
+  <style>
+    :root {
+      color-scheme: dark;
+      font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+      --bg: #0d1117;
+      --panel: #151b23;
+      --panel-soft: #1b2430;
+      --line: #2f3a48;
+      --text: #e6edf3;
+      --text-main: #d1d4dc;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; color: var(--text); background: var(--bg); }
+    button, select { font: inherit; cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    .page-shell-header { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--line); background: #10161f; }
+    .brand { font-weight: 700; font-size: 14px; }
+    .header-center-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+    .header-tab { color: var(--muted); text-decoration: none; padding: 7px 12px; border: 1px solid transparent; border-radius: 6px; font-size: 13px; }
+    .header-tab[aria-current], .header-tab:hover { color: var(--text); border-color: var(--line); background: var(--panel-soft); }
+    main { max-width: 1120px; margin: 16px auto; padding: 0 12px; }
+    h1 { font-size: 22px; margin: 0; font-weight: 650; }
+    .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+    .industry-panel { margin: 12px 0 18px; }
+    .industry-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; padding: 12px; }
+    #industry-status, .industry-count, .stock-code { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+    #industry-list { max-height: 62vh; overflow-y: auto; scrollbar-color: #475569 var(--panel); }
+    .industry-row { border-top: 1px solid var(--line); }
+    .industry-row summary { padding: 10px 14px; cursor: pointer; font-size: 14px; }
+    .industry-row summary::marker { color: var(--muted); }
+    .industry-row summary:hover, .industry-row[open] summary { background: var(--panel-soft); }
+    .industry-row summary:focus-visible { outline-offset: -2px; }
+    .industry-count { float: right; }
+    .industry-stocks { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 0 24px; margin: 0; padding: 5px 16px 9px; background: #111821; }
+    .industry-stocks li { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid #222d3b; font-size: 13px; }
+    .toolbar, .date-picker, .list-head { display: flex; align-items: center; flex-wrap: wrap; }
+    .toolbar, .list-head { justify-content: space-between; padding: 9px 12px; gap: 8px; }
+    .pool-panel { overflow: visible; }
+    .date-picker { gap: 6px; position: relative; }
+    .pagination button, select { color: var(--text); background: #0f1520; border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; font-size: 12px; }
+    select:hover { border-color: #4874a9; }
+    #trade-date { border: 1px solid #dde3eb; border-radius: 4px; padding: 4px 9px; color: #28684f; background: white; font-size: 12px; }
+    #trade-date:hover, #trade-date[aria-expanded="true"] { border-color: #9fcdbb; background: #f3faf6; }
+    .day-calendar { position: absolute; left: 0; top: calc(100% + 5px); z-index: 8; width: min(274px, calc(100vw - 48px)); padding: 10px; border: 1px solid #dde3eb; border-radius: 7px; color-scheme: light; background: white; box-shadow: 0 5px 18px #24324825; }
+    .calendar-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .calendar-head strong { color: #344258; font-size: 13px; }
+    .calendar-nav { width: 24px; height: 24px; padding: 0; border: 1px solid #dde3eb; border-radius: 4px; color: #28684f; background: #f7faf8; }
+    .calendar-nav:enabled:hover { border-color: #9fcdbb; background: #edf7f1; }
+    .calendar-nav:disabled { opacity: .45; cursor: default; }
+    .calendar-week, .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; text-align: center; }
+    .calendar-week span { color: #9aa3af; font-size: 11px; line-height: 20px; }
+    .calendar-day { width: 28px; height: 26px; padding: 0; border: 1px solid transparent; border-radius: 4px; color: #c3c8d0; background: transparent; font-size: 12px; justify-self: center; }
+    .calendar-day:disabled { cursor: default; opacity: 1; }
+    .calendar-day:enabled { color: #28684f; background: #edf7f1; border-color: #cddfd6; font-weight: 600; }
+    .calendar-day:enabled:hover { background: #dcefe5; border-color: #8fc3aa; }
+    .calendar-day[aria-pressed="true"], .calendar-day[aria-pressed="true"]:hover { color: white; background: #237e64; border-color: #237e64; }
+    .date-picker, #count, #membership-date { color: var(--muted); font-size: 12px; }
+    .list-head { border-top: 1px solid var(--line); }
+    .list-controls, .pagination { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pagination { font-size: 12px; color: var(--muted); }
+    .pagination[hidden] { display: none; }
+    .pagination button:disabled { opacity: .45; cursor: default; }
+    h2 { margin: 0; font-size: 14px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    th { background: #111821; color: var(--muted); border-block: 1px solid var(--line); font-weight: 400; }
+    th, td { padding: 5px 12px; font-size: 12px; line-height: 18px; }
+    td { border-bottom: 1px solid #222d3b; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: var(--panel-soft); }
+    td:first-child { font-weight: 650; }
+    th:nth-child(3), td:nth-child(3), th:nth-child(4), td:nth-child(4) { text-align: right; }
+    th:last-child, td:last-child { padding-left: clamp(12px, 4vw, 52px); }
+    .edge-float-menu { max-height: calc(100dvh - 16px); overflow-y: auto; scrollbar-width: none; }
+    .edge-float-menu-btn.field.btn { flex-shrink: 0; }
+    @media(max-width: 640px) {
+      .page-shell-header { flex-wrap: wrap; padding: 7px 10px; gap: 6px; }
+      .header-center-tabs { gap: 4px; }
+      .header-tab { font-size: 12px; padding: 4px 7px; }
+      main { margin: 10px auto; padding: 0 6px; }
+      .toolbar, .list-head { padding: 8px; }
+      th, td { padding-inline: 6px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="page-shell-header">
+    <div class="brand">量化研究工作台</div>
+    <nav class="header-center-tabs" aria-label="页面导航">
+      <a class="header-tab" href="../量化因子/index.html">量化因子</a>
+      <a class="header-tab" href="../量化因子有效性检验/dashboard.html">因子检验</a>
+      <a class="header-tab" href="../盘中信号/index.html">盘中信号</a>
+      <a class="header-tab" href="./index.html" aria-current="page">股票池</a>
+      <select id="page-switch" aria-label="切换页面">
+        <option value="">切换页面</option>
+      </select>
+    </nav>
+  </header>
+  <main>
+    <h1>股票池</h1>
+    <section class="panel industry-panel" aria-labelledby="industry-title">
+      <div class="industry-heading">
+        <h2 id="industry-title">同花顺二级行业</h2>
+        <span id="industry-status" role="status">正在加载行业…</span>
+      </div>
+      <div id="industry-list"></div>
+    </section>
+    <section class="panel pool-panel" aria-labelledby="pool-title">
+      <div class="toolbar">
+        <div class="date-picker">
+          <span id="date-label">估值日期</span>
+          <button type="button" id="trade-date" aria-labelledby="date-label trade-date" aria-haspopup="dialog" aria-controls="day-calendar" aria-expanded="false" disabled>选择日期</button>
+          <div class="day-calendar" id="day-calendar" role="dialog" aria-label="选择估值日期" hidden>
+            <div class="calendar-head">
+              <button class="calendar-nav" id="calendar-prev" type="button" aria-label="上个月">‹</button>
+              <strong id="calendar-month" aria-live="polite"></strong>
+              <button class="calendar-nav" id="calendar-next" type="button" aria-label="下个月">›</button>
+            </div>
+            <div class="calendar-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div>
+            <div id="calendar-grid" class="calendar-grid"></div>
+          </div>
+        </div>
+        <span id="membership-date"></span>
+      </div>
+      <div class="list-head">
+        <h2 id="pool-title">入选股票</h2>
+        <div class="list-controls">
+          <span id="count" role="status">正在加载入选股票…</span>
+          <nav class="pagination" id="pagination" aria-label="股票列表分页" hidden>
+            <button type="button" id="previous-page">上一页</button>
+            <span id="page-number" role="status"></span>
+            <button type="button" id="next-page">下一页</button>
+          </nav>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table aria-labelledby="pool-title">
+          <thead><tr><th scope="col">股票代码</th><th scope="col">股票名称</th><th scope="col">PE</th><th scope="col">PB</th><th scope="col">所属行业</th></tr></thead>
+          <tbody id="constituents"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <div id="edge-float-cluster" class="edge-float-cluster" data-dock="right">
+    <div id="edge-float-hud" class="edge-float-hud" role="button" tabindex="0" aria-label="页面导航：可拖动，点击或悬停展开" aria-haspopup="menu" aria-expanded="false" aria-controls="edge-float-menu">
+      <canvas id="edge-float-mangekyo-canvas" class="edge-float-mangekyo-canvas" width="600" height="600" aria-hidden="true"></canvas>
+    </div>
+  </div>
+  <div id="edge-float-menu" class="edge-float-menu" role="menu" aria-label="页面切换" aria-hidden="true"></div>
+  <script src="selected_stocks.js?v=20261203-pool-calendar"></script>
+  <script src="industries.js?v=20261203"></script>
+  <script>window.PAGE_VIEW = "stock-pool";</script>
+  <script src="../shared/edge_float_nav.js?v=20261202-site-nav"></script>
+  <script>
+    const pageSwitch = document.getElementById("page-switch");
+    for (const page of window.EdgeFloatNav.PAGES) {
+      if (page.id !== window.PAGE_VIEW) pageSwitch.add(new Option(page.label, page.file));
+    }
+    pageSwitch.addEventListener("change", () => {
+      const destination = pageSwitch.value;
+      pageSwitch.selectedIndex = 0;
+      if (destination) window.EdgeFloatNav.navigateToPage(destination);
+    });
+  </script>
+  <script src="../shared/edge_float_mangekyo_canvas.js"></script>
+  <script src="../shared/edge_float_hud.js?v=20261202-site-nav"></script>
+</body>
+</html>

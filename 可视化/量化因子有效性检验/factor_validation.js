@@ -42,7 +42,7 @@
     function initDates() { const end = todayStr(); el.endDate.value = end; el.startDate.value = addYears(end, -3); }
     async function apiJson(path, options) { const res = await fetch(`${API_BASE}${path}`, options || {}); const payload = await res.json().catch(() => ({})); if (!res.ok) throw new Error(payload?.error?.message || `HTTP ${res.status}`); return payload; }
     function escapeHtml(value) { return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
-    function factorLabel(name) { const key = String(name || "").trim(); return state.factorLabels[key] || key; }
+    function factorLabel(name) { const key = String(name || "").trim(); return key === "hong_bottom_fishing_score" || key === "洪抄底总分" ? "H抄底总分" : state.factorLabels[key] || key; }
     function formatPct(value) { const n = Number(value); return Number.isFinite(n) ? `${(n * 100).toFixed(2)}%` : "--"; }
     function formatNum(value, digits) { const n = Number(value); return Number.isFinite(n) ? n.toFixed(digits == null ? 4 : digits) : "--"; }
     function table(headers, rows) { return `<table><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${row.map((v) => `<td>${escapeHtml(v)}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }

@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import pandas as pd
+import numpy as np
 
 from KDJ因子 import build_kdj_factor_bundle
 from MACD因子 import build_d_class_factor_bundle
@@ -24,7 +25,17 @@ def _align(df: pd.DataFrame, index: pd.Index, columns: pd.Index) -> pd.DataFrame
 
 
 def _to_binary_positive(df: pd.DataFrame) -> pd.DataFrame:
-    return (df.fillna(0.0).astype(float) > 0.0).astype(float)
+    values = df.astype(float)
+    return values.gt(0).astype(float).where(np.isfinite(values))
+
+
+def _tri_and(*parts):
+    yes = parts[0].eq(1)
+    no = parts[0].eq(0)
+    for part in parts[1:]:
+        yes &= part.eq(1)
+        no |= part.eq(0)
+    return yes.astype(float).where(yes | no)
 
 
 def _volume_recent_vs_prior_surge(
@@ -39,13 +50,14 @@ def _volume_recent_vs_prior_surge(
     recent_days = max(int(recent_days), 1)
     total_days = prior_days + recent_days
 
-    vol = volume.fillna(0.0).astype(float)
+    vol = volume.astype(float).where(np.isfinite(volume) & volume.ge(0))
     vol_sum_total = vol.rolling(window=total_days, min_periods=total_days).sum()
     vol_sum_recent = vol.rolling(window=recent_days, min_periods=recent_days).sum()
     vol_sum_prior = vol_sum_total - vol_sum_recent
     recent_avg = vol_sum_recent / float(recent_days)
     prior_avg = vol_sum_prior / float(prior_days)
-    return _to_binary_positive(recent_avg > prior_avg * float(multiplier))
+    return ((prior_avg > 0) & (recent_avg > prior_avg * float(multiplier))).astype(float).where(
+        recent_avg.notna() & prior_avg.notna())
 
 
 def _build_mac_top_j_base_signal(
@@ -67,11 +79,8 @@ def _build_mac_top_j_base_signal(
     top_escape_score = _align(pre["top_escape_score"] if "top_escape_score" in pre else top_bundle["factor_dfs"]["top_escape_score"], index, columns)
     j_overbought_factor = _align(pre["j_overbought_factor"] if "j_overbought_factor" in pre else kdj_bundle["factor_dfs"]["j_overbought_factor"], index, columns)
 
-    return (
-        _to_binary_positive(mac_total)
-        * _to_binary_positive(top_escape_score)
-        * _to_binary_positive(j_overbought_factor)
-    ).astype(float)
+    return _tri_and(_to_binary_positive(mac_total), _to_binary_positive(top_escape_score),
+                    _to_binary_positive(j_overbought_factor))
 
 
 def build_sell_factor_volume_bundle(
@@ -98,7 +107,7 @@ def build_sell_factor_volume_bundle(
             prior_days=prior_days,
             recent_days=RECENT_VOLUME_DAYS,
         )
-        combo_signal = (base_signal * volume_signal).astype(float)
+        combo_signal = _tri_and(base_signal, volume_signal)
         factor_dfs[en_name] = combo_signal
         factor_name_map[cn_name] = en_name
 

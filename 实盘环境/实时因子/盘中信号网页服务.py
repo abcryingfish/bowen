@@ -33,7 +33,7 @@ SIGNALS = {
     "hong_small_bottom": "洪小底",
     "hong_mini_bottom": "洪迷你底",
     "hong_ultra_mini_bottom": "洪超迷你底",
-    "total_buy_signal": "总买入信号",
+    "total_buy_signal": "次买入信号",
     "tdx_five_day_level6_no_concentration": "五日内六级（去掉集中总）",
     "sell_factor_1_5_120": "弱卖因子（1.5-120）",
 }
@@ -76,7 +76,11 @@ def session_state(now: datetime) -> str:
 def make_engine(path: Path):
     # 沿用现有公共计算引擎，不改变三因子公式；延迟加载以便页面即时响应。
     from realtime_factor_core import RealtimeFactorEngine
-    return RealtimeFactorEngine.from_state_db(path)
+    engine = RealtimeFactorEngine.from_state_db(path)
+    engine._frame_cache.retain_inactive_columns = True
+    print(f"[ENGINE] pid={os.getpid()} retain_inactive_columns="
+          f"{engine._frame_cache.retain_inactive_columns}", flush=True)
+    return engine
 
 
 def find_market_writer(market_db: Path):
@@ -497,13 +501,141 @@ class SignalBoard:
                 signal_time TEXT NOT NULL, source_tick_ts TEXT, last_price REAL,
                 PRIMARY KEY(trading_day, htsc_code, signal_name)
             )""")
-            conn.executemany("INSERT OR IGNORE INTO first_hits VALUES(?,?,?,?,?,?)", [
+            # 首次命中与每日日志保留原口径，最近命中单独更新，避免重复信号停止刷新排序。
+            conn.execute("""CREATE TABLE IF NOT EXISTS latest_hits (
+                trading_day TEXT NOT NULL, htsc_code TEXT NOT NULL, signal_name TEXT NOT NULL,
+                last_signal_time TEXT NOT NULL,
+                PRIMARY KEY(trading_day, htsc_code, signal_name)
+            )""")
+            rows = [
                 (self.day, str(e["htsc_code"]), str(e["signal_name"]), str(e["signal_time"]),
                  e.get("source_tick_ts"), e.get("last_price"))
                 for e in events if e.get("signal_name") in SIGNALS and float(e.get("signal_value", 0)) > 0
-            ])
+            ]
+            conn.executemany("INSERT OR IGNORE INTO first_hits VALUES(?,?,?,?,?,?)", rows)
+            conn.executemany(
+                "INSERT INTO latest_hits VALUES(?,?,?,?) "
+                "ON CONFLICT(trading_day,htsc_code,signal_name) DO UPDATE SET "
+                "last_signal_time=excluded.last_signal_time "
+                "WHERE excluded.last_signal_time > latest_hits.last_signal_time",
+                [row[:4] for row in rows],
+            )
             conn.commit()
         self._sync_daily_signal_log()
+
+    def _save_factor_snapshot(self, *, quotes, details, selected, finished) -> None:
+        """发布已计算的末值供量化因子页读取，不使用首次命中记录推导当前值。"""
+        if not details:
+            return
+        from realtime_factor_core import FACTOR_FORMULA_VERSION
+        selected = set(selected)
+        quote_map = {q["htsc_code"]: q for q in quotes}
+        components_allowed = {
+            "mac_total", "r_condition", "j_overbought_factor", "bottom_fishing_score",
+            "kline_bottom", "top_escape_score", "concentration_total_score", "chip_peak_score",
+        }
+        stocks = {}
+        for code, name, value, _engine_value, _status, _score, components in details:
+            if code not in quote_map or name not in selected:
+                continue
+            values = stocks.setdefault(code, {})
+            values[name] = value
+            for key in components_allowed.intersection(components):
+                # 某信号没有执行筹码确认时，不覆盖另一信号已经计算的有效分量。
+                if components[key] is not None or key not in values:
+                    values[key] = components[key]
+        if not stocks:
+            return
+        rows = []
+        for code, values in stocks.items():
+            tick = datetime.fromisoformat(str(quote_map[code]["ts"]))
+            if tick.tzinfo is not None or tick.strftime("%Y-%m-%d") != self.day:
+                raise ValueError("因子快照只接受当日北京时间行情")
+            quote_at = tick.isoformat(" ")
+            clean = {}
+            for name, value in values.items():
+                number = float(value) if value is not None else None
+                clean[name] = number if number is not None and math.isfinite(number) else None
+            rows.append((code, quote_at, clean))
+        root = self.hits_db.parent / "factor_snapshots"
+        root.mkdir(parents=True, exist_ok=True)
+        path = root / f"factor_snapshot_{self.day}.sqlite"
+        with closing(sqlite3.connect(path, timeout=5)) as conn:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=FULL")
+            conn.executescript("""
+                CREATE TABLE IF NOT EXISTS snapshot_meta (
+                    id INTEGER PRIMARY KEY CHECK(id=1), trading_day TEXT NOT NULL,
+                    round_id INTEGER NOT NULL, quote_cutoff_time TEXT NOT NULL,
+                    calc_finished_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS stock_snapshots (
+                    htsc_code TEXT PRIMARY KEY, quote_at TEXT NOT NULL, factors_json TEXT NOT NULL,
+                    factor_meta_json TEXT NOT NULL DEFAULT '{}'
+                ) WITHOUT ROWID;
+            """)
+            with conn:
+                # 按同股、同日、同因子增量更新，未参与本轮计算的末值及其时间继续保留。
+                conn.execute("BEGIN IMMEDIATE")
+                dump = lambda value: json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                meta = conn.execute("SELECT trading_day,calc_finished_at FROM snapshot_meta WHERE id=1").fetchone()
+                if meta is not None and meta[0] != self.day:
+                    raise ValueError("因子快照元信息交易日不匹配")
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(stock_snapshots)")}
+                if "factor_meta_json" not in columns:
+                    conn.execute("ALTER TABLE stock_snapshots ADD COLUMN factor_meta_json TEXT NOT NULL DEFAULT '{}'")
+                    # 旧版本整轮替换的库可用原始轮次时间补齐；迁移和本轮提交属于同一事务。
+                    migrated = []
+                    for old_code, old_quote, old_json in conn.execute("SELECT htsc_code,quote_at,factors_json FROM stock_snapshots"):
+                        old_quote = datetime.fromisoformat(old_quote).isoformat(" ")
+                        old_times = {name: {"quote_at": old_quote, "calculated_at": meta[1] if meta else None}
+                                     for name in json.loads(old_json)}
+                        migrated.append((dump(old_times), old_code))
+                    conn.executemany("UPDATE stock_snapshots SET factor_meta_json=? WHERE htsc_code=?", migrated)
+                previous = {}
+                codes = [row[0] for row in rows]
+                for start in range(0, len(codes), 500):
+                    batch = codes[start:start + 500]
+                    placeholders = ",".join("?" for _ in batch)
+                    previous.update((row[0], row[1:]) for row in conn.execute(
+                        f"SELECT htsc_code,quote_at,factors_json,factor_meta_json FROM stock_snapshots WHERE htsc_code IN ({placeholders})", batch))
+                updates = []
+                finished_at = finished.isoformat(" ")
+                for code, quote_at, incoming in rows:
+                    old = previous.get(code)
+                    values = json.loads(old[1]) if old else {}
+                    times = json.loads(old[2]) if old else {}
+                    changed = False
+                    for name, value in incoming.items():
+                        prior = times.get(name, {})
+                        prior_quote = prior.get("quote_at", old[0] if old and name in values else "")
+                        prior_calculated = prior.get("calculated_at") or ""
+                        if quote_at < prior_quote or (quote_at == prior_quote and finished_at < prior_calculated):
+                            continue
+                        # 当前缺失就是缺失；旧有效值只作为有明确时间的历史参考。
+                        last_valid = prior.get("last_valid")
+                        if values.get(name) is not None:
+                            last_valid = {"value": values[name], "quote_at": prior_quote,
+                                          "calculated_at": prior_calculated}
+                        values[name] = value
+                        times[name] = {"quote_at": quote_at, "calculated_at": finished_at,
+                                       "status": "missing" if value is None else "evaluated",
+                                       "formula_version": FACTOR_FORMULA_VERSION}
+                        if value is None and last_valid is not None:
+                            times[name]["last_valid"] = last_valid
+                        changed = True
+                    if changed:
+                        updates.append((code, max(item["quote_at"] for item in times.values()), dump(values), dump(times)))
+                conn.executemany(
+                    "INSERT INTO stock_snapshots(htsc_code,quote_at,factors_json,factor_meta_json) VALUES(?,?,?,?) "
+                    "ON CONFLICT(htsc_code) DO UPDATE SET quote_at=excluded.quote_at,"
+                    "factors_json=excluded.factors_json,factor_meta_json=excluded.factor_meta_json", updates)
+                conn.execute(
+                    "INSERT INTO snapshot_meta VALUES(1,?,1,?,?) ON CONFLICT(id) DO UPDATE SET "
+                    "round_id=snapshot_meta.round_id+1,quote_cutoff_time=MAX(snapshot_meta.quote_cutoff_time,excluded.quote_cutoff_time),"
+                    "calc_finished_at=MAX(snapshot_meta.calc_finished_at,excluded.calc_finished_at)",
+                    (self.day, max(row[1] for row in rows), finished_at),
+                )
 
     def _sync_daily_signal_log(self) -> None:
         """由已提交的首次命中表生成每日唯一日志，重启/写失败后也不漏记或重复。"""
@@ -553,20 +685,45 @@ class SignalBoard:
             return []
         with closing(sqlite3.connect(self.hits_db.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)) as conn:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT rowid AS hit_order, * FROM first_hits WHERE trading_day=? ORDER BY signal_time, htsc_code, signal_name",
+            # 旧库只存首次命中，升级后尚未再次命中的信号继续显示已知首次时间。
+            has_latest = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='latest_hits'"
+            ).fetchone() is not None
+            latest_time = "MAX(f.signal_time, COALESCE(l.last_signal_time, f.signal_time))" if has_latest else "f.signal_time"
+            latest_join = (" LEFT JOIN latest_hits l ON l.trading_day=f.trading_day "
+                           "AND l.htsc_code=f.htsc_code AND l.signal_name=f.signal_name") if has_latest else ""
+            # 一次返回JSON，避免数千行fetchall在计算线程繁忙时逐行争抢GIL，
+            # 使状态请求超过主站10秒超时。排序和首次/最近命中语义不变。
+            # SQLite十进制JSON/printf不能保证double精确往返；用二进制尾数和
+            # 指数传输原价格；多留一位避免log2在2的幂边界向上舍入，
+            # 尾数仍可被double精确表示，不进入逐行Python回调。
+            raw = conn.execute(
+                "WITH hit_rows AS ("
+                f"SELECT f.rowid AS hit_order, f.*, {latest_time} AS last_signal_time FROM first_hits f"
+                f"{latest_join} WHERE f.trading_day=? ORDER BY f.signal_time, f.htsc_code, f.signal_name),"
+                "scaled AS (SELECT *, CASE WHEN last_price=0 THEN 0 ELSE "
+                "MAX(-1074, CAST(floor(log2(abs(last_price))) AS INTEGER)-53) END AS price_exp FROM hit_rows) "
+                "SELECT json_group_array(json_object("
+                "'hit_order',hit_order,'htsc_code',htsc_code,'signal_time',signal_time,"
+                "'last_signal_time',last_signal_time,'last_price',"
+                "CAST(last_price / pow(2,price_exp) AS INTEGER),'price_exp',price_exp,"
+                "'signal_name',signal_name)) FROM scaled",
                 (day,),
-            ).fetchall()
+            ).fetchone()[0]
+            rows = json.loads(raw)
+            for row in rows:
+                if row["last_price"] is not None:
+                    row["last_price"] = math.ldexp(row["last_price"], row["price_exp"])
         codes = {}
         names = self._read_stock_names() if rows else {}
         for row in rows:
             code = row["htsc_code"]
             item = codes.setdefault(code, dict(htsc_code=code, stock_name=names.get(code, ""), first_time=row["signal_time"],
                                               first_price=row["last_price"], last_signal_time=row["signal_time"], signals=[]))
-            item["last_signal_time"] = max(item["last_signal_time"], row["signal_time"])
+            item["last_signal_time"] = max(item["last_signal_time"], row["last_signal_time"])
             item["_hit_order"] = max(item.get("_hit_order", 0), row["hit_order"])
             item["signals"].append(dict(key=row["signal_name"], name=SIGNALS.get(row["signal_name"], row["signal_name"]),
-                                        first_time=row["signal_time"]))
+                                        first_time=row["signal_time"], last_time=row["last_signal_time"]))
         ordered = sorted(codes.values(), key=lambda item: (item["last_signal_time"], item["_hit_order"]), reverse=True)
         for item in ordered:
             item.pop("_hit_order")
@@ -590,14 +747,19 @@ class SignalBoard:
                 for offset in range(0, len(codes), 800):
                     batch = codes[offset:offset + 800]
                     placeholders = ",".join("?" for _ in batch)
-                    rows = conn.execute(
-                        f"SELECT htsc_code, ts, last_price, last_close FROM latest_quote "
-                        f"WHERE htsc_code IN ({placeholders})", batch,
-                    ).fetchall()
-                    for code, ts, price, previous in rows:
+                    raw = conn.execute(
+                        "WITH quotes AS (SELECT htsc_code,ts,last_price,last_close,"
+                        "CASE WHEN last_price=0 THEN 0 ELSE MAX(-1074,CAST(floor(log2(abs(last_price))) AS INTEGER)-53) END pe,"
+                        "CASE WHEN last_close=0 THEN 0 ELSE MAX(-1074,CAST(floor(log2(abs(last_close))) AS INTEGER)-53) END ce "
+                        f"FROM latest_quote WHERE htsc_code IN ({placeholders})) "
+                        "SELECT json_group_array(json_array(htsc_code,ts,"
+                        "CAST(last_price/pow(2,pe) AS INTEGER),pe,"
+                        "CAST(last_close/pow(2,ce) AS INTEGER),ce)) FROM quotes", batch,
+                    ).fetchone()[0]
+                    for code, ts, price, pe, previous, ce in json.loads(raw):
                         try:
                             tick = datetime.fromisoformat(str(ts))
-                            price, previous = float(price), float(previous)
+                            price, previous = math.ldexp(price, pe), math.ldexp(previous, ce)
                             if (tick.strftime("%Y-%m-%d") != self.day or price <= 0 or previous <= 0
                                     or not math.isfinite(price) or not math.isfinite(previous)):
                                 continue
@@ -774,6 +936,9 @@ class SignalBoard:
                             pool=pool, started=now, finished=finished)
                     except Exception as exc:
                         raise RuntimeError(f"分钟记录保存失败：{exc}") from exc
+                    self._save_factor_snapshot(
+                        quotes=quotes, details=_stats.get("minute_details", []),
+                        selected=selected, finished=finished)
                     self._save_hits([event for event in events if event.get("signal_name") in selected
                                      and event.get("htsc_code") in round_codes])
                     self._record_completed_output(finished, calculation_seconds)

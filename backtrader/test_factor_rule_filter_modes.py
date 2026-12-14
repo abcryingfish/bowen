@@ -56,7 +56,7 @@ class FactorRuleFilterModesTest(unittest.TestCase):
 
         self.assertEqual(
             _combine_rule_columns(frame, [rule], "and").tolist(),
-            [True, True, True, False, False, False, False, True, True],
+            [True, True, True, False, pd.NA, False, False, True, True],
         )
 
     def test_cross_section_bottom_percent_keeps_at_least_one_stock(self) -> None:
@@ -122,7 +122,7 @@ class FactorRuleFilterModesTest(unittest.TestCase):
 
         self.assertEqual(
             _combine_rule_columns(frame, [rule], "and").tolist(),
-            [True, True, False, False, False],
+            [True, True, False, False, pd.NA],
         )
 
     def test_cross_section_bottom_rank_keeps_exact_count(self) -> None:

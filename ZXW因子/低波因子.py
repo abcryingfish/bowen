@@ -55,6 +55,7 @@ def get_factor_lookback_config() -> dict[str, Any]:
         "bundle_id": BUNDLE_ID,
         "bundle_lookback_days": max(FACTOR_LOOKBACK_DAYS.values()),
         "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "factor_lookback_bars": {"annual_vol_252d": 253},
     }
 
 
@@ -146,7 +147,7 @@ def build_low_volatility_factor_bundle(
     true_range = pd.concat(
         [high - low, (high - previous_close).abs(), (low - previous_close).abs()],
         keys=("hl", "hc", "lc"),
-    ).groupby(level=1).max()
+    ).groupby(level=1).max().__finalize__(close)
     atr_volatility_14d = (
         (true_range / previous_close.abs())
         .rolling(14, min_periods=14)

@@ -59,11 +59,11 @@ class FactorCheckZxwStrategy(bt.Strategy):
         try:
             ln = getattr(data.lines, line_name, None)
             if ln is None:
-                return 0.0
+                return np.nan
             value = float(ln[0])
-            return value if np.isfinite(value) else 0.0
+            return value if np.isfinite(value) else np.nan
         except Exception:
-            return 0.0
+            return np.nan
 
     def _strong_buy_hit(self, data: Any) -> bool:
         return self._line_value(data, "strong_buy_signal") >= 1.0
@@ -272,7 +272,8 @@ class FactorCheckZxwStrategy(bt.Strategy):
             close_px = float(d.close[0])
             if not np.isfinite(close_px) or close_px <= 0:
                 continue
-            if self._line_value(d, "block_halving_future_buy") >= 1.0:
+            block_value = self._line_value(d, "block_halving_future_buy")
+            if not np.isfinite(block_value) or block_value >= 1.0:
                 continue
             if self._strong_buy_hit(d):
                 signals.append(d)
@@ -281,7 +282,8 @@ class FactorCheckZxwStrategy(bt.Strategy):
     def _held_for_emergency(self, sorted_ds: list[Any]) -> list[Any]:
         held: list[Any] = []
         for d in sorted_ds:
-            if self._strong_sell_hit(d):
+            sell_value = self._line_value(d, "strong_sell_signal")
+            if not np.isfinite(sell_value) or sell_value >= 1.0:
                 continue
             if self.getposition(d).size > 0 or self._planned_buy_value(d) > 1e-6:
                 held.append(d)

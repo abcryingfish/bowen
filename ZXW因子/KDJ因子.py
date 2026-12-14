@@ -228,6 +228,7 @@ def build_kdj_factor_bundle(
     H: pd.DataFrame,
     L: pd.DataFrame,
     C: pd.DataFrame,
+    *, initial_states=None, final_states=None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
     index, columns = C.index, C.columns
     debug_timing = _timing_enabled()
@@ -240,8 +241,36 @@ def build_kdj_factor_bundle(
     rsv = (C - llv_l_9) / denominator * 100
     rsv = rsv.fillna(0.0)
 
-    k_value = SMA_TDX(rsv, 3, 1, index, columns)
-    d_value = SMA_TDX(k_value, 3, 1, index, columns)
+    if initial_states:
+        k_value = pd.DataFrame(np.nan,index=index,columns=columns)
+        d_value = k_value.copy()
+        for code in columns:
+            previous = initial_states.get(code)
+            if not previous:
+                k_value[code] = SMA_TDX(rsv[[code]],3,1,index,pd.Index([code]))[code]
+                d_value[code] = SMA_TDX(k_value[[code]],3,1,index,pd.Index([code]))[code]
+                continue
+            anchor = index.get_indexer([pd.Timestamp(previous["anchor_date"])])[0]
+            if anchor < 0 or str(pd.Timestamp(index[0]).date()) != previous["read_start"]:
+                raise ValueError(f"KDJ种子与真实K线窗口不匹配: {code}")
+            k, d = float(previous["k"]), float(previous["d"])
+            k_value.at[index[anchor],code],d_value.at[index[anchor],code] = k,d
+            for pos in range(anchor+1,len(index)):
+                x = float(rsv[code].iloc[pos])
+                k = (x+2*k)/3
+                d = (k+2*d)/3
+                k_value.at[index[pos],code],d_value.at[index[pos],code] = k,d
+    else:
+        k_value = SMA_TDX(rsv, 3, 1, index, columns)
+        d_value = SMA_TDX(k_value, 3, 1, index, columns)
+    if final_states is not None and len(index):
+        start = max(0,len(index)-48)
+        anchor = min(start+8,len(index)-1)
+        for code in columns:
+            final_states[code] = dict(read_start=str(pd.Timestamp(index[start]).date()),
+                anchor_date=str(pd.Timestamp(index[anchor]).date()),
+                last_date=str(pd.Timestamp(index[-1]).date()),
+                k=float(k_value[code].iloc[anchor]),d=float(d_value[code].iloc[anchor]))
     j_raw = 3 * k_value - 2 * d_value
     t1 = time.perf_counter() if debug_timing else 0.0
 
@@ -296,8 +325,12 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # K/D 为递推平滑；单因子补算也必须使用与整组生产一致的初始化。
+    windows = {key: (value if key == "rsv" else 50000)
+               for key, value in FACTOR_LOOKBACK_DAYS.items()}
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
+        "full_history_factor_keys": sorted(key for key in windows if key != "rsv"),
     }

@@ -253,12 +253,12 @@
             font-size: 1rem;
         }
 
-        .value-positive {
-            color: var(--success-color);
+        .value-return {
+            color: var(--danger-color);
         }
 
-        .value-negative {
-            color: var(--danger-color);
+        .value-drawdown {
+            color: var(--success-color);
         }
 
         .card-actions {
@@ -708,7 +708,8 @@
             min-width: 184px;
             padding: 11px 11px 12px;
             isolation: isolate;
-            overflow: hidden;
+            overflow: hidden auto;
+            max-height: calc(100dvh - 16px);
             border-radius: 10px;
             border: 1px solid rgba(72, 118, 178, 0.3);
             background:
@@ -792,6 +793,7 @@
         }
 
         .edge-float-menu-btn.field.btn {
+            flex-shrink: 0;
             position: relative;
             z-index: 1;
             width: 100%;
@@ -957,9 +959,9 @@
     <div id="edge-float-menu" class="edge-float-menu" role="menu" aria-hidden="true"></div>
 
     <script src="../shared/backtest_run_context.js"></script>
-    <script src="../shared/edge_float_nav.js?v=20261026-quant-model"></script>
+    <script src="../shared/edge_float_nav.js?v=20261202-site-nav"></script>
     <script src="../shared/edge_float_mangekyo_canvas.js"></script>
-    <script src="../shared/edge_float_hud.js"></script>
+    <script src="../shared/edge_float_hud.js?v=20261202-site-nav"></script>
     <script>
         const container = document.getElementById("results-container");
         const emptyState = document.getElementById("empty-state");
@@ -1289,9 +1291,9 @@
             let colorClass = "";
             if (Number.isFinite(numeric)) {
                 if (type === "return") {
-                    colorClass = numeric > 0 ? "value-positive" : (numeric < 0 ? "value-negative" : "");
+                    colorClass = "value-return";
                 } else if (type === "drawdown") {
-                    colorClass = "value-negative";
+                    colorClass = "value-drawdown";
                 }
             }
             return `<span class="metric-value ${colorClass}">${escapeHtml(text)}</span>`;

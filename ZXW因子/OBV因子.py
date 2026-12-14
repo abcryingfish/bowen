@@ -260,12 +260,27 @@ def _to_frame(x: Any, index: pd.Index, columns: pd.Index, dtype: Any = None) -> 
     return result.astype(dtype) if dtype is not None else result
 
 
-def _calculate_obv(C: pd.DataFrame, V: pd.DataFrame) -> pd.DataFrame:
+def _calculate_obv(C: pd.DataFrame, V: pd.DataFrame, initial_obv=None) -> pd.DataFrame:
     """计算基础OBV值。"""
     close_values = np.ascontiguousarray(C.astype(float).to_numpy(dtype=np.float64, copy=False))
     volume_values = np.ascontiguousarray(V.astype(float).to_numpy(dtype=np.float64, copy=False))
     rows, cols = close_values.shape
-    if _use_numba((rows, cols)):
+    if initial_obv is not None:
+        # 在窗口首根恢复累计原点；不得先从零累加再加偏移，后者改变
+        # 浮点加法顺序，并会污染比例阈值和背离信号。
+        obv = np.zeros((rows, cols), dtype=float)
+        for c, code in enumerate(C.columns):
+            if rows:
+                obv[0,c] = float(initial_obv.get(code,0.0))
+            for r in range(1,rows):
+                value = obv[r-1,c]
+                if np.isfinite(close_values[r,c]) and np.isfinite(volume_values[r,c]):
+                    if close_values[r,c] > close_values[r-1,c]:
+                        value += volume_values[r,c]
+                    elif close_values[r,c] < close_values[r-1,c]:
+                        value -= volume_values[r,c]
+                obv[r,c] = value
+    elif _use_numba((rows, cols)):
         obv = _obv_numba(close_values, volume_values)
     else:
         obv = np.zeros((rows, cols), dtype=float)
@@ -402,6 +417,7 @@ def _detect_divergence(
 def build_obv_factor_bundle(
     C: pd.DataFrame,
     V: pd.DataFrame,
+    *, initial_obv=None, state_final=None,
 ) -> dict[str, Any]:
     """构建OBV因子包（非归一化版本）。"""
     index, columns = C.index, C.columns
@@ -409,7 +425,13 @@ def build_obv_factor_bundle(
     t0 = time.perf_counter() if debug_timing else 0.0
     
     # 一、基础OBV
-    obv = _calculate_obv(C, V)
+    obv = _calculate_obv(C, V, initial_obv=initial_obv)
+    if state_final is not None and len(C):
+        pos = max(0,len(C)-160)
+        for code in columns:
+            state_final[code] = dict(read_start=str(pd.Timestamp(index[pos]).date()),
+                last_date=str(pd.Timestamp(index[-1]).date()),
+                initial_obv=float(obv[code].iloc[pos]))
     t1 = time.perf_counter() if debug_timing else 0.0
     
     # 二、OBV趋势类因子
@@ -566,10 +588,20 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
     "obv_total_score": 220,
 }
 
+# 累计 OBV 的零点不能随增量窗口移动。比例、波动率、带比例阈值的
+# 背离和总分也依赖该零点；差分/斜率等平移不变项仍保留有限窗口。
+FULL_HISTORY_FACTOR_KEYS = {
+    "obv", "obv_position_ratio", "obv_volatility", "obv_bearish_divergence",
+    "obv_bullish_divergence", "obv_total_score",
+}
+for _factor in FULL_HISTORY_FACTOR_KEYS:
+    FACTOR_LOOKBACK_DAYS[_factor] = 50000
+
 
 def get_factor_lookback_config() -> dict[str, Any]:
     return {
         "bundle_id": BUNDLE_ID,
         "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
         "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "full_history_factor_keys": sorted(FULL_HISTORY_FACTOR_KEYS),
     }

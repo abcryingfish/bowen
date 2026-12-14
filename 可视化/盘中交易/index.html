@@ -671,7 +671,9 @@ async function renderWatch() {
   const quotes = quotesRes.quotes || [];
   const sigByCode = {};
   (sigRes.latest || []).forEach(s => {
-    (sigByCode[s.htsc_code] = sigByCode[s.htsc_code] || []).push(s.signal_label);
+    const label = s.signal_name === "total_buy_signal" && s.signal_label === "总买入信号"
+      ? "次买入信号" : s.signal_label;
+    (sigByCode[s.htsc_code] = sigByCode[s.htsc_code] || []).push(label);
   });
   const hitSet = new Set(pendingAlerts.map(a => a.stock_code));
   const box = document.getElementById("watchlist");
@@ -894,5 +896,6 @@ document.addEventListener("keydown", (e) => {
 refresh();
 setInterval(refresh, 2000);
 </script>
+  <script defer src="../shared/edge_float_hud.js?v=20261204-chat"></script>
 </body>
 </html>

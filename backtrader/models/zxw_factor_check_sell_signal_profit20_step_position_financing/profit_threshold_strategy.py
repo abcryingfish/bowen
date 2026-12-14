@@ -337,7 +337,8 @@ class FactorCheckSellSignalProfit20StepPositionFinancingZxwStrategy(FactorCheckD
             value = self._effective_position_value(data)
             if value <= 0 or self._is_buy_locked_after_partial_sell(data):
                 continue
-            if self._line_value(data, "block_halving_future_buy") >= 1:
+            block_value = self._line_value(data, "block_halving_future_buy")
+            if not np.isfinite(block_value) or block_value >= 1:
                 continue
             eligible.append((data, value))
         base = sum(value for _, value in eligible)

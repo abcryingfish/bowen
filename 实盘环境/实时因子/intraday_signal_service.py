@@ -63,7 +63,7 @@ def load_factor_builder(spec: FactorSpec, *, root_dir: str | Path | None = None)
 def build_default_factor_registry() -> list[FactorSpec]:
     return [
         FactorSpec("tdx_five_day_level6_no_concentration", "通达信强底信号", "实盘环境/实盘因子/通达信强底信号.py", "build_tdx_bottom_alert_bundle", ("macd", "kdj", "bottom_fishing", "moving_average", "chip_structure"), True),
-        FactorSpec("total_buy_signal", "总买入信号", "实盘环境/实盘因子/总买入信号_独立全量.py", "build_total_buy_signal_bundle", ("macd", "kdj", "bottom_fishing", "chip_structure"), True),
+        FactorSpec("total_buy_signal", "次买入信号", "实盘环境/实盘因子/次买入信号_独立全量.py", "build_total_buy_signal_bundle", ("macd", "kdj", "bottom_fishing", "chip_structure"), True),
         FactorSpec("sell_factor_1_5_120", "量能卖出信号", "实盘环境/实盘因子/卖出因子_量能.py", "build_sell_factor_volume_bundle", ("macd", "kdj", "bottom_fishing", "volume_drop"), True),
     ]
 

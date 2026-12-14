@@ -123,7 +123,8 @@
             min-width: 184px;
             padding: 11px 11px 12px;
             isolation: isolate;
-            overflow: hidden;
+            overflow: hidden auto;
+            max-height: calc(100dvh - 16px);
             border-radius: 10px;
             border: 1px solid rgba(72, 118, 178, 0.3);
             background:
@@ -207,6 +208,7 @@
         }
 
         .edge-float-menu-btn.field.btn {
+            flex-shrink: 0;
             position: relative;
             z-index: 2;
             width: 100%;

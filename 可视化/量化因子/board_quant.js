@@ -5,6 +5,7 @@ let factorCatalogReady = false;
 
 function loadSignalSlotBindings() {
     const defaults = Object.fromEntries(SIGNAL_TYPE_TOGGLE_SPECS.map((item) => [item.key, ""]));
+    defaults.strong_buy = "tdx_five_day_level6_no_concentration";
     try {
         const raw = JSON.parse(localStorage.getItem(SIGNAL_SLOT_BINDINGS_KEY) || "{}");
         if (!raw || typeof raw !== "object") {
@@ -13,6 +14,9 @@ function loadSignalSlotBindings() {
         }
         signalSlotBindings = { ...defaults };
         for (const spec of SIGNAL_TYPE_TOGGLE_SPECS) {
+            if (spec.key === "strong_buy") {
+                continue;
+            }
             const value = String(raw[spec.key] || "").trim();
             if (value) {
                 signalSlotBindings[spec.key] = value;
@@ -276,6 +280,72 @@ function renderQuantSignalData() {
     syncSignalChartViewportFromMain();
 }
 
+const provisionalSignalTimesByKey = new Map();
+let quantSignalCalendarDay = Math.floor((Date.now() / 1000 + 8 * 3600) / 86400) * 86400;
+let quantCalendarRefreshPending = false;
+let coupledSignalRequest = null;
+
+async function refreshQuantCalendarDay() {
+    const day = Math.floor((Date.now() / 1000 + 8 * 3600) / 86400) * 86400;
+    if (day === quantSignalCalendarDay || quantCalendarRefreshPending) {
+        return false;
+    }
+    quantSignalCalendarDay = day;
+    quantCalendarRefreshPending = true;
+    const code = currentCode;
+    const targetTs = Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime;
+    const coupling = coupledSignalPoints.length ? coupledSignalRequest : null;
+    try {
+        // 跨北京时间自然日后重新读取正式历史；旧盘中数据只保留在磁盘记录中。
+        rightPanelSnapshotCache.clear();
+        provisionalSignalTimesByKey.clear();
+        lastRenderedSnapshotKey = "";
+        snapshotRequestSeq++;
+        renderFactorSnapshotStatus("");
+        const sourceEl = document.getElementById("factor-snapshot-source");
+        if (sourceEl) sourceEl.textContent = "";
+        clearCoupledSignalLayer();
+        await refreshSlotBoundSignalData(true);
+        await refreshSignalData(true);
+        if (code !== currentCode) return true;
+        scheduleFactorSnapshotForRightPanel(targetTs, true);
+        if (coupling && coupling.code === currentCode) {
+            const payload = await fetchFactorCoupleSeries(coupling.code, coupling.factors);
+            if (code !== currentCode) return true;
+            coupledSignalPoints = Array.isArray(payload.series) ? payload.series : [];
+            updateCoupledSignalOverlay();
+            document.getElementById("factor-snapshot-couple-btn")?.classList.toggle("active", coupledSignalPoints.length > 0);
+        }
+    } catch (err) {
+        logUiHint(`跨日因子刷新失败：${err.message || err}`);
+    } finally {
+        quantCalendarRefreshPending = false;
+    }
+    return true;
+}
+
+function getQuantSignalRefreshStart(key, rangeFromTs, lastSeen, isInitialLoad) {
+    if (isInitialLoad || lastSeen === null) {
+        return rangeFromTs;
+    }
+    const pending = provisionalSignalTimesByKey.get(key) || [];
+    return Math.max(rangeFromTs, Math.min(Number(lastSeen), ...pending));
+}
+
+function rememberQuantSignalSources(key, payload, fromTs, toTs) {
+    const meta = payload && payload.meta ? payload.meta : {};
+    const old = (provisionalSignalTimesByKey.get(key) || []).filter((t) => t < fromTs || t > toTs);
+    const incoming = meta.source === "intraday_snapshot"
+        ? (payload.signals || []).map((point) => Number(point.time))
+        : (meta.provisional_times || []);
+    const times = [...new Set([...old, ...incoming].map(Number).filter(Number.isFinite))];
+    if (times.length) {
+        provisionalSignalTimesByKey.set(key, times);
+    } else {
+        provisionalSignalTimesByKey.delete(key);
+    }
+}
+
 async function refreshSingleSlotFactorData(slotKey, isInitialLoad = false) {
     const key = String(slotKey || "").trim();
     const factor = String(signalSlotBindings[key] || "").trim();
@@ -292,7 +362,7 @@ async function refreshSingleSlotFactorData(slotKey, isInitialLoad = false) {
     }
     const { fromTs: rangeFromTs, toTs: rangeToTs } = computeSignalRangeFromBars();
     const lastSeen = slotLastSignalTimeByKey.get(key) ?? null;
-    const fromTs = (!isInitialLoad && lastSeen !== null) ? Number(lastSeen) : rangeFromTs;
+    const fromTs = getQuantSignalRefreshStart(missingKey, rangeFromTs, lastSeen, isInitialLoad);
     try {
         const payload = await fetchFactorSignals(
             currentCode,
@@ -310,8 +380,10 @@ async function refreshSingleSlotFactorData(slotKey, isInitialLoad = false) {
             return;
         }
         const incoming = Array.isArray(payload.signals) ? payload.signals : [];
+        rememberQuantSignalSources(missingKey, payload, fromTs, rangeToTs);
         const existing = isInitialLoad ? [] : getSlotSignalPoints(key);
-        const merged = mergeFactorPoints(existing, incoming);
+        const retained = existing.filter((point) => Number(point.time) < fromTs || Number(point.time) > rangeToTs);
+        const merged = mergeFactorPoints(retained, incoming);
         const mergedLastTime = merged.length > 0 ? Number(merged[merged.length - 1].time) : null;
         slotSignalPointsByKey.set(key, merged);
         slotLastSignalTimeByKey.set(key, mergedLastTime);
@@ -493,7 +565,7 @@ function bindFactorSnapshotListInteractions() {
             return;
         }
         const groupHeader = event.target.closest(".factor-group-header");
-        if (groupHeader && groupHeader.getAttribute("data-directory-only") === "true") {
+        if (groupHeader) {
             event.preventDefault();
             event.stopPropagation();
             toggleFactorSnapshotGroup(groupHeader.getAttribute("data-group-id"));
@@ -533,11 +605,25 @@ function renderFactorSnapshotStatus(text) {
 }
 
 function formatFactorSnapshotValue(value) {
+    if (value === null || value === undefined || value === "") {
+        return "缺失";
+    }
     const n = Number(value);
     if (!Number.isFinite(n)) {
-        return "0";
+        return "缺失";
     }
     return n.toFixed(4);
+}
+
+function getFactorSnapshotValueTitle(name) {
+    const meta = currentFactorSnapshotPayload && currentFactorSnapshotPayload.meta || {};
+    if ((meta.factor_sources || {})[name] !== "intraday") {
+        return (meta.factor_sources || {})[name] === "formal" ? "正式因子" : "尚无该因子的可用值";
+    }
+    const quoteAt = (meta.factor_quote_times || {})[name] || meta.quote_cutoff_time || "未知";
+    const calculatedAt = (meta.factor_calculated_times || {})[name];
+    return "盘中末值；行情时间：" + quoteAt + "；计算完成：" + (calculatedAt || "未记录")
+        + "；未更新时保留该时刻结果，正式因子入库后替换";
 }
 
 function factorItemFilterText(name) {
@@ -927,8 +1013,7 @@ function buildCatalogSnapshotGroups(valueByName) {
     return displayGroups;
 }
 
-function renderFactorItemHtml(name, value, maxAbs) {
-    const displayName = getDisplayLabelForFactorColumn(name) || name;
+function renderFactorItemHtml(name, value, maxAbs, displayName = getDisplayLabelForFactorColumn(name) || name) {
     const filterAttr = escapeHtml(factorItemFilterText(name));
     const slotKey = getSlotKeyForBoundFactor(name);
     const isActive = isFactorSnapshotActive(name);
@@ -940,7 +1025,7 @@ function renderFactorItemHtml(name, value, maxAbs) {
     return (
         "<div class=\"" + itemClasses + "\" data-factor-name=\"" + escapeHtml(name) + "\" data-factor-filter-text=\"" + filterAttr + "\"" + buildFactorColorStyleAttr(getFactorDisplayColor(name)) + ">" +
         renderFactorNameWithBar(displayName, value, maxAbs) +
-        "<span class=\"factor-snapshot-value\">" + formatFactorSnapshotValue(value) + "</span>" +
+        "<span class=\"factor-snapshot-value\" title=\"" + escapeHtml(getFactorSnapshotValueTitle(name)) + "\">" + formatFactorSnapshotValue(value) + "</span>" +
         "</div>"
     );
 }
@@ -1052,106 +1137,92 @@ function getCatalogGroupFactorDisplayLabel(group, col) {
     return getDisplayLabelForFactorColumn(c);
 }
 
-function formatExportSelectedFactorSummaryText(option) {
-    const item = option && typeof option === "object" ? option : {};
-    const label = String(item.label || item.value || "未选择").trim() || "未选择";
-    return "Selected: " + label;
-}
-
-function getExportSummaryFactorNamesForGroup(group) {
-    const groupId = String(group && group.group_id || "").trim();
-    const catalogGroup = Array.isArray(factorGroups)
-        ? factorGroups.find((item) => String(item && item.group_id || "").trim() === groupId)
-        : null;
-    const sourceChildren = catalogGroup && Array.isArray(catalogGroup.children)
-        ? catalogGroup.children
-        : (Array.isArray(group && group.children) ? group.children : []);
-    const names = [];
-    const seen = new Set();
-    for (const item of sourceChildren) {
-        const name = String(item || "").trim();
-        if (!name || seen.has(name)) {
-            continue;
-        }
-        seen.add(name);
-        names.push(name);
-    }
-    return names;
-}
-
-function buildExportFactorOptionsForGroup(group) {
-    const groupName = String(group && group.group_name || group && group.group_id || "未分组").trim() || "未分组";
-    return getExportSummaryFactorNamesForGroup(group).map((factorName) => {
-        const displayLabel = getDisplayLabelForFactorColumn(factorName) || factorName;
-        return {
-            value: factorName,
-            label: groupName + " / " + displayLabel + (displayLabel === factorName ? "" : " (" + factorName + ")"),
-            factor_names: [factorName],
-            factor_labels: [displayLabel],
-        };
-    });
-}
-
-function buildExportSummaryFactorOptions(snapshotPayload) {
-    const snapshot = snapshotPayload && typeof snapshotPayload === "object" ? snapshotPayload : null;
-    if (!snapshot || !snapshot.factors || typeof snapshot.factors !== "object") {
-        return [];
-    }
-    const entries = Object.entries(snapshot.factors);
-    if (!entries.length) {
-        return [];
-    }
-    const valueByName = new Map(entries.map(([name, value]) => [String(name), value]));
-    const displayGroups = buildCatalogSnapshotGroups(valueByName);
-    const options = [];
-    for (const group of displayGroups) {
-        const groupId = String(group.group_id || "").trim();
-        let summaryCol = "";
-        let summaryLabel = "";
-        if (groupId === "__ungrouped__" || groupId === "ungrouped") {
-            summaryCol = getUngroupedPrimaryColumn(group.children);
-            summaryLabel = String(group.group_name || "未分组").trim() || "未分组";
-        } else {
-            summaryCol = getCatalogGroupSummaryColumn(group, valueByName);
-            summaryLabel = getCatalogGroupFactorDisplayLabel(group, summaryCol) || summaryCol;
-        }
-        summaryCol = String(summaryCol || "").trim();
-        if (!summaryCol) {
-            continue;
-        }
-        for (const option of buildExportFactorOptionsForGroup({
-            ...group,
-            group_name: groupId === "__ungrouped__" || groupId === "ungrouped"
-                ? (String(group.group_name || "未分组").trim() || "未分组")
-                : (String(group.group_name || summaryLabel || groupId).trim() || groupId),
-        })) {
-            if (!option.value || options.some((item) => item.value === option.value)) {
-                continue;
-            }
-            options.push(option);
-        }
-    }
-    return options;
-}
+const exportDialog = document.getElementById("export-factor-dialog");
+const exportSearch = document.getElementById("export-factor-search");
+const exportList = document.getElementById("export-factor-list");
+const exportStatus = document.getElementById("export-factor-status");
+const exportConfirm = document.getElementById("export-factor-confirm");
+const exportCancel = document.getElementById("export-factor-cancel");
+let exportSession = null;
 
 function updateExportFactorOptions() {
-    if (!exportFactorSelect || !exportFactorSummary || !exportSymbolsBtn) {
-        return;
+    if (exportSymbolsBtn) {
+        exportSymbolsBtn.disabled = currentInterval !== "1day" || !factorCatalogReady || isYkrsCode();
     }
-    const options = buildExportSummaryFactorOptions(currentFactorSnapshotPayload);
-    const previous = String(exportFactorSelect.value || "").trim();
-    exportFactorSelect.innerHTML = options
-        .map((item) => "<option value=\"" + escapeHtml(item.value) + "\">" + escapeHtml(item.label) + "</option>")
-        .join("");
-    if (options.length) {
-        const nextValue = options.some((item) => item.value === previous) ? previous : options[0].value;
-        exportFactorSelect.value = nextValue;
-        const selectedOption = options.find((item) => item.value === nextValue) || { value: nextValue };
-        exportFactorSummary.textContent = formatExportSelectedFactorSummaryText(selectedOption);
-    } else {
-        exportFactorSummary.textContent = "No available primary factor";
+}
+
+function renderExportGroups(session) {
+    const query = exportSearch.value.trim().toLowerCase();
+    const parts = [];
+    for (const group of session.groups) {
+        const choices = group.search.includes(query) ? group.choices : group.choices.filter(item => item.search.includes(query));
+        if (!choices.length) continue;
+        const open = query || session.expanded.has(group.id);
+        const rows = choices.map(({name, label, value}) => {
+            const checked = session.selected === name ? " checked" : "";
+            return `<label class="export-factor-choice"><input type="radio" name="export-factor" value="${escapeHtml(name)}"${checked}>
+                <span title="${escapeHtml(name)}">${escapeHtml(label)}</span>
+                <span class="factor-snapshot-value">${formatFactorSnapshotValue(value)}</span></label>`;
+        });
+        parts.push(`<details class="factor-group-block" data-group-id="${escapeHtml(group.id)}"${open ? " open" : ""}>
+            <summary class="factor-group-header factor-group-header--directory"><span class="factor-group-title">${escapeHtml(group.title)}</span>
+            <span>${choices.length}</span></summary><div class="factor-group-items">${rows.join("")}</div></details>`);
     }
-    exportSymbolsBtn.disabled = !(options.length && currentInterval === "1day");
+    exportList.innerHTML = parts.join("");
+    exportList.scrollTop = 0;
+    const selectedLabel = session.selected ? getDisplayLabelForFactorColumn(session.selected) : "";
+    const message = parts.length ? "" : (query ? "没有匹配的信号" : "该标的当日没有可导出的信号");
+    exportStatus.textContent = [message, selectedLabel && "已选 " + selectedLabel].filter(Boolean).join(" · ");
+    exportConfirm.disabled = !session.selected;
+}
+
+async function openExportFactorDialog() {
+    if (exportDialog.open || currentInterval !== "1day") return;
+    const bar = barsCache[resolveCrosshairLockBarIndex()];
+    const session = { code: currentCode, time: bar?.time, groups: [], expanded: new Set(), selected: "", ready: false, saving: false };
+    exportSession = session;
+    const date = Number.isFinite(session.time) ? new Date(session.time * 1000).toISOString().slice(0, 10) : "";
+    const dateEl = document.getElementById("export-factor-date");
+    dateEl.dateTime = date;
+    dateEl.textContent = [session.code, date].filter(Boolean).join(" · ");
+    exportSearch.value = "";
+    exportList.replaceChildren();
+    exportConfirm.disabled = true;
+    exportStatus.textContent = date ? "正在读取当日信号…" : "当前没有可导出的日 K 线";
+    exportDialog.showModal();
+    if (!date) return;
+    try {
+        // 右侧面板按展开的组取值。弹窗一次读取选定日期的完整快照，后续搜索和折叠在本地完成。
+        const snapshot = await fetchFactorSnapshot(session.code, session.time, "all");
+        if (session !== exportSession || !exportDialog.open) return;
+        const modelGroup = factorGroups.find(group => group.group_id === "sector_peak_valley_model");
+        const modelNames = new Set(modelGroup?.children || []); // 板块模型宽表不在排名 CSV 的数据源内。
+        const sources = snapshot.meta?.factor_sources || {};
+        const values = new Map(Object.entries(snapshot.factors || {}).filter(([name, value]) =>
+            Number.isFinite(value) && sources[name] === "formal" && !modelNames.has(name)
+        ));
+        for (const group of sortGroupsByCustomOrder(buildCatalogSnapshotGroups(values))) {
+            const choices = sortFactorNamesByCustomOrder(group.group_id, group.children)
+                .filter(name => values.has(name))
+                .map(name => ({
+                    name, label: getCatalogGroupFactorDisplayLabel(group, name),
+                    value: values.get(name), search: factorItemFilterText(name)
+                }));
+            if (choices.length) {
+                const title = isFactorGroupWithoutCore(group) ? getFactorDirectoryGroupTitle(group) : group.group_name;
+                session.groups.push({
+                    id: group.group_id, title, choices,
+                    search: buildCatalogGroupSearchBlob(group, title, "", [])
+                });
+            }
+        }
+        session.ready = true;
+        renderExportGroups(session);
+    } catch (error) {
+        if (session === exportSession && exportDialog.open) {
+            exportStatus.textContent = "读取信号失败：" + error.message;
+        }
+    }
 }
 
 function renderFactorSnapshotToRightPanel(snapshot, targetTs) {
@@ -1201,7 +1272,26 @@ function renderFactorSnapshotToRightPanel(snapshot, targetTs) {
             : String(getCatalogGroupFactorDisplayLabel(group, summaryCol) || summaryCol).trim();
         return buildCatalogGroupSearchBlob(group, summaryDisplay, summaryCol, group.children || []).includes(filterQuery);
     });
+    const snapshotMeta = snapshot && snapshot.meta ? snapshot.meta : {};
+    const origins = Object.values(snapshotMeta.factor_sources || {});
+    const sourceLabel = snapshotMeta.provisional
+        ? (snapshotMeta.source === "formal_with_intraday" ? "正式+盘中" : "盘中")
+        : (origins.length && origins.every((value) => value === "missing") ? "待更新" : "正式");
+    const mixedQuoteTimes = snapshotMeta.quote_start_time && snapshotMeta.quote_start_time !== snapshotMeta.quote_cutoff_time;
     headExtraEl.textContent = String(entries.length);
+    headExtraEl.title = snapshotMeta.provisional
+        ? "盘中末值行情时间：" + String(snapshotMeta.quote_start_time || snapshotMeta.quote_cutoff_time || "")
+            + (mixedQuoteTimes ? " 至 " + String(snapshotMeta.quote_cutoff_time) : "")
+            + "；各项实际时间见数值悬停提示；正式因子入库后自动替换"
+        : "同日正式因子优先；缺失表示当前没有可用值，不等于零信号";
+    const sourceEl = document.getElementById("factor-snapshot-source");
+    if (sourceEl) {
+        const day = Number.isFinite(showTs) ? new Date(showTs * 1000).toISOString().slice(0, 10) : "";
+        const quoteTime = snapshotMeta.provisional ? String(snapshotMeta.quote_cutoff_time || "").slice(11, 19) : "";
+        sourceEl.textContent = sourceLabel + " · " + day + (quoteTime ? " " + quoteTime : "")
+            + (mixedQuoteTimes ? "（含较早值）" : "");
+        sourceEl.title = headExtraEl.title;
+    }
 
     const htmlParts = [];
     const pinnedFactors = activeFactorNames
@@ -1212,7 +1302,7 @@ function renderFactorSnapshotToRightPanel(snapshot, targetTs) {
             .map((name) => (
                 "<div class=\"factor-snapshot-item pinned-copy active\" data-factor-name=\"" + escapeHtml(name) + "\" data-factor-filter-text=\"" + escapeHtml(factorItemFilterText(name)) + "\"" + getFactorActiveStyleAttr(name) + ">" +
                 renderFactorNameWithBar(getDisplayLabelForFactorColumn(name) || name, valueByName.get(name), maxAbs) +
-                "<span class=\"factor-snapshot-value\">" + formatFactorSnapshotValue(valueByName.get(name)) + "</span>" +
+                "<span class=\"factor-snapshot-value\" title=\"" + escapeHtml(getFactorSnapshotValueTitle(name)) + "\">" + formatFactorSnapshotValue(valueByName.get(name)) + "</span>" +
                 "</div>"
             ))
             .join("");
@@ -1239,16 +1329,14 @@ function renderFactorSnapshotToRightPanel(snapshot, targetTs) {
             : isUngrouped
             ? (String(group.group_name || "Ungrouped").trim() || "Ungrouped")
             : (getCatalogGroupFactorDisplayLabel(group, summaryCol) || summaryCol);
-        const summaryVal = valueByName.get(summaryCol);
-        const summaryActive = isFactorSnapshotActive(summaryCol) ? " active" : "";
         const toggleBtn = (
-            "<button type=\"button\" class=\"factor-group-toggle\" data-group-id=\"" + escapeHtml(groupId) + "\">" +
+            "<button type=\"button\" class=\"factor-group-toggle\" aria-expanded=\"" + expanded + "\" data-group-id=\"" + escapeHtml(groupId) + "\">" +
             (expanded ? "收起" : "展开") +
             "</button>"
         );
         const childNames = (isUngrouped || isDirectoryOnlyGroup)
             ? group.children
-            : group.children.filter((c) => c !== summaryCol);
+            : [summaryCol, ...group.children.filter((c) => c !== summaryCol)];
         const expandedCols = expanded
             ? sortFactorNamesByCustomOrder(groupId, childNames).filter((name) => {
                 if (!valueByName.has(name)) {
@@ -1261,23 +1349,17 @@ function renderFactorSnapshotToRightPanel(snapshot, targetTs) {
             })
             : [];
         const itemsHtml = expandedCols
-            .map((name) => renderFactorItemHtml(name, valueByName.get(name), maxAbs))
+            .map((name) => renderFactorItemHtml(name, valueByName.get(name), maxAbs, getCatalogGroupFactorDisplayLabel(group, name)))
             .join("");
         const groupBlob = escapeHtml(buildCatalogGroupSearchBlob(group, summaryDisplay, summaryCol, group.children || []));
+        const groupTitle = isUngrouped
+            ? (String(group.group_name || "未分组").trim() || "未分组")
+            : summaryDisplay;
         htmlParts.push(
-            "<div class=\"factor-group-block\" data-factor-group=\"" + escapeHtml(groupId) + "\" data-group-filter-text=\"" + groupBlob + "\">" +
-            "<div class=\"factor-group-header" + (isDirectoryOnlyGroup ? " factor-group-header--directory" : "") + "\" data-group-id=\"" + escapeHtml(groupId) + "\" data-directory-only=\"" + String(isDirectoryOnlyGroup) + "\">" +
+            "<div class=\"factor-group-block\" data-factor-group=\"" + escapeHtml(groupId) + "\" data-primary-factor=\"" + escapeHtml(summaryCol) + "\" data-group-filter-text=\"" + groupBlob + "\">" +
+            "<div class=\"factor-group-header factor-group-header--directory\" data-group-id=\"" + escapeHtml(groupId) + "\">" +
             "<div class=\"factor-group-head-main\">" +
-            "<div class=\"factor-group-summary-wrap\">" +
-            (isDirectoryOnlyGroup
-                ? ("<div class=\"factor-group-title\">" + escapeHtml(summaryDisplay) + "</div>")
-                : (
-                    "<div class=\"factor-group-summary-row factor-snapshot-item factor-snapshot-item--header-summary" + summaryActive + "\" data-factor-name=\"" + escapeHtml(summaryCol) + "\"" + getFactorActiveStyleAttr(summaryCol) + ">" +
-                    renderFactorNameWithBar(summaryDisplay, summaryVal, maxAbs) +
-                    "<span class=\"factor-snapshot-value\">" + formatFactorSnapshotValue(summaryVal) + "</span>" +
-                    "</div>"
-                )) +
-            "</div>" +
+            "<div class=\"factor-group-summary-wrap\"><div class=\"factor-group-title\">" + escapeHtml(groupTitle) + "</div></div>" +
             "</div>" +
             toggleBtn +
             "</div>" +
@@ -1296,30 +1378,32 @@ async function refreshSingleFactorData(factorName, isInitialLoad = false) {
     if (!factor || currentInterval !== "1day" || isYkrsCode()) {
         return;
     }
-    const missingKey = buildMissingFactorKey(currentCode, factor, currentInterval);
-    if (missingFactorKeys.has(missingKey)) {
-        return;
-    }
+    const code = currentCode;
+    const missingKey = buildMissingFactorKey(code, factor, currentInterval);
+    if (missingFactorKeys.has(missingKey)) return;
     const { fromTs: rangeFromTs, toTs: rangeToTs } = computeSignalRangeFromBars();
     const lastSeen = getFactorLastSeenTime(factor);
-    const fromTs = (!isInitialLoad && lastSeen !== null) ? Number(lastSeen) : rangeFromTs;
+    const fromTs = getQuantSignalRefreshStart(missingKey, rangeFromTs, lastSeen, isInitialLoad);
     try {
         const payload = await fetchFactorSignals(
-            currentCode,
+            code,
             factor,
             fromTs,
             rangeToTs,
             isInitialLoad ? null : lastSeen,
-            isInitialLoad ? computeSignalInitialLimit() : FACTOR_FETCH_LIMIT_INCREMENTAL
+            isInitialLoad || lastSeen === null ? computeSignalInitialLimit() : FACTOR_FETCH_LIMIT_INCREMENTAL
         );
+        if (currentCode !== code || currentInterval !== "1day" || !activeFactorNames.includes(factor)) return;
         const isNoFactor = Boolean(payload && payload.meta && payload.meta.no_factor === true);
         if (isNoFactor) {
             missingFactorKeys.add(missingKey);
             return;
         }
         const incoming = Array.isArray(payload.signals) ? payload.signals : [];
+        rememberQuantSignalSources(missingKey, payload, fromTs, rangeToTs);
         const existing = isInitialLoad ? [] : getFactorPoints(factor);
-        const merged = mergeFactorPoints(existing, incoming);
+        const retained = existing.filter((point) => Number(point.time) < fromTs || Number(point.time) > rangeToTs);
+        const merged = mergeFactorPoints(retained, incoming);
         const mergedLastTime = merged.length > 0 ? Number(merged[merged.length - 1].time) : null;
         if (factor === selectedFactorName) {
             signalPoints = merged;
@@ -1329,12 +1413,8 @@ async function refreshSingleFactorData(factorName, isInitialLoad = false) {
             extraLastSignalTimeByFactor.set(factor, mergedLastTime);
         }
     } catch (err) {
-        if (factor === selectedFactorName) {
-            signalPoints = [];
-            lastSignalTime = null;
-        } else {
-            extraSignalPointsByFactor.delete(factor);
-            extraLastSignalTimeByFactor.delete(factor);
+        if (currentCode === code && currentInterval === "1day" && activeFactorNames.includes(factor)) {
+            logUiHint(getDisplayLabelForFactorColumn(factor) + " 读取失败：" + (err.message || err));
         }
     }
 }
@@ -1368,7 +1448,9 @@ async function selectFactorAndRefresh(nextFactorName) {
         );
     }
     const needsInitialLoad = getFactorPoints(factorName).length === 0;
-    await refreshSignalData(needsInitialLoad);
+    await refreshSingleFactorData(factorName, needsInitialLoad);
+    renderSignalData();
+    updateSignalCaptionTitle();
     if (currentRightTabName === "量化因子") {
         scheduleFactorSnapshotForRightPanel(
             Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime,
@@ -1435,38 +1517,20 @@ async function toggleFactorActiveState(factorName) {
         }
         return;
     }
-    if (target !== selectedFactorName) {
-        activeFactorNames = activeFactorNames.filter((name) => name !== target);
-        extraSignalPointsByFactor.delete(target);
-        extraLastSignalTimeByFactor.delete(target);
-        clearExtraSignalSeries(target);
-        renderSignalData();
-        updateSignalCaptionTitle();
-        setFactorHint("status updated");
-        if (currentRightTabName === "量化因子") {
-            scheduleFactorSnapshotForRightPanel(
-                Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime,
-                true
-            );
-        }
-        return;
-    }
-
-    const remaining = activeFactorNames.filter((name) => name !== target);
-    activeFactorNames = remaining;
-    if (remaining.length > 0) {
-        promoteFactorToPrimary(remaining[0]);
-        signalPoints = getFactorPoints(selectedFactorName);
-        lastSignalTime = getFactorLastSeenTime(selectedFactorName);
-    } else {
+    activeFactorNames = activeFactorNames.filter(name => name !== target);
+    extraSignalPointsByFactor.delete(target);
+    extraLastSignalTimeByFactor.delete(target);
+    if (selectedFactorName === target && activeFactorNames.length) {
+        promoteFactorToPrimary(activeFactorNames[0]);
+    } else if (!activeFactorNames.length) {
         selectedFactorName = "";
         signalPoints = [];
         lastSignalTime = null;
         if (factorSelect) {
             factorSelect.value = "";
         }
-        persistFactorState();
     }
+    persistFactorState();
     renderSignalData();
     updateSignalCaptionTitle();
     setFactorHint("status updated");
@@ -1504,6 +1568,20 @@ async function clearExtraActiveFactors() {
             true
         );
     }
+}
+
+function isFactorSnapshotCacheFresh(snapshot, targetTs, nowMs = Date.now()) {
+    if (!snapshot || !Number.isFinite(snapshot.fetchedAtMs)) {
+        return false;
+    }
+    const meta = snapshot.meta || {};
+    const today = Math.floor((nowMs / 1000 + 8 * 3600) / 86400) * 86400;
+    if (meta.provisional && Math.floor(Number(targetTs) / 86400) * 86400 !== today) {
+        return false;
+    }
+    const mutable = snapshot.no_data || meta.provisional
+        || (meta.missing_factors || []).length > 0 || Number(targetTs) >= today;
+    return nowMs >= snapshot.fetchedAtMs && nowMs - snapshot.fetchedAtMs < (mutable ? 10000 : 60000);
 }
 
 function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
@@ -1600,13 +1678,14 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
     const snapshotRequest = getSnapshotRequestSignature();
     const snapshotMode = snapshotRequest.mode;
     const renderedKey = currentCode + "|" + normalizedTs + "|factor|" + snapshotRequest.cacheToken;
-    // 仅对非 immediate 请求去重；immediate 常用于展开/多选高亮等，数据 key 未变化但 DOM 需要重绘。
-    if (!immediate && renderedKey === lastRenderedSnapshotKey) {
-        return;
-    }
     const cacheKey = currentCode + "|" + normalizedTs + "|" + snapshotRequest.cacheToken;
     const cached = rightPanelSnapshotCache.get(cacheKey);
-    if (cached) {
+    const cacheFresh = isFactorSnapshotCacheFresh(cached, normalizedTs);
+    // 仅对非 immediate 请求去重；immediate 常用于展开/多选高亮等，数据 key 未变化但 DOM 需要重绘。
+    if (!immediate && renderedKey === lastRenderedSnapshotKey && cacheFresh) {
+        return;
+    }
+    if (cacheFresh) {
         if (cached && cached.no_data) {
             currentFactorSnapshotTime = normalizedTs;
             renderFactorSnapshotStatus("status updated");
@@ -1615,10 +1694,6 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
         renderFactorSnapshotToRightPanel(cached, normalizedTs);
         return;
     }
-    if (isRightPanelSnapshotRequestPaused()) {
-        return;
-    }
-
     const run = async () => {
         const reqSeq = ++snapshotRequestSeq;
         renderFactorSnapshotStatus("");
@@ -1632,9 +1707,9 @@ function scheduleFactorSnapshotForRightPanel(timeValue, immediate = false) {
             if (reqSeq !== snapshotRequestSeq) {
                 return;
             }
+            payload.fetchedAtMs = Date.now();
             if (payload && payload.no_data) {
                 rightPanelSnapshotCache.set(cacheKey, payload);
-                pauseRightPanelSnapshotRequestsForInteraction();
                 renderFactorSnapshotStatus("status updated");
                 return;
             }
@@ -1748,6 +1823,7 @@ async function runFactorCoupleFromUi() {
             return;
         }
         coupledSignalPoints = series;
+        coupledSignalRequest = { code, factors: uniqueSelectedFactors.slice() };
         updateCoupledSignalOverlay();
         coupleCtl?.classList.add("active");
         const meta = body && body.meta && typeof body.meta === "object" ? body.meta : {};
@@ -1877,6 +1953,7 @@ async function loadFactorOptions() {
         factorLabelMap = catalogPayload.factor_labels && typeof catalogPayload.factor_labels === "object"
             ? catalogPayload.factor_labels
             : {};
+        factorLabelMap.total_buy_signal = "次强买入信号";
         factorCatalogReady = true;
         const savedFactor = restoreFactorState();
         if (savedFactor && factorNames.includes(savedFactor)) {
@@ -1908,6 +1985,14 @@ async function loadFactorOptions() {
         applySignalSlotBindingUi();
         setFactorHint(factorNames.length ? ("Available factors: " + factorNames.length) : "No factors found");
 
+        // 右侧快照不依赖下方信号线。目录就绪后先加载，避免等待槽位和已选因子的行情请求。
+        rightPanelSnapshotCache.clear();
+        if (currentRightTabName === "量化因子" && Number.isFinite(lastBarTime)) {
+            scheduleFactorSnapshotForRightPanel(
+                Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime,
+                true
+            );
+        }
 
         if (barsCache.length > 0) {
             await refreshSlotBoundSignalData(true);
@@ -1916,14 +2001,6 @@ async function loadFactorOptions() {
             }
         }
         updateExportFactorOptions();
-        // 因子目录异步加载后，旧的核心快照可能不包含新分组的摘要因子。
-        rightPanelSnapshotCache.clear();
-        if (currentRightTabName === "量化因子" && Number.isFinite(lastBarTime)) {
-            scheduleFactorSnapshotForRightPanel(
-                Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime,
-                true
-            );
-        }
     } catch (err) {
         // 目录不可用时允许快照回退到未分组展示，避免页面永远停留在空白状态。
         factorCatalogReady = true;
@@ -1986,13 +2063,6 @@ async function refreshSignalData(isInitialLoad = false) {
         setFactorHint("status updated");
     } catch (err) {
         const message = err instanceof Error ? err.message : "因子数据刷新失败";
-        signalPoints = [];
-        lastSignalTime = null;
-        extraSignalPointsByFactor.clear();
-        extraLastSignalTimeByFactor.clear();
-        renderSignalData();
-        updateSignalCaptionTitle();
-        setFactorHint("status updated");
         logUiHint(message);
     }
 }
@@ -2037,11 +2107,10 @@ function beginFactorSnapshotDrag(event) {
     const sourceGroup = sourceItem ? sourceItem.closest(".factor-group-block") : null;
     const sourceGroupId = sourceGroup ? String(sourceGroup.getAttribute("data-factor-group") || "").trim() : "";
     const isPinned = Boolean(sourceItem && sourceItem.closest(".factor-pinned-wrap"));
-    const isSummary = Boolean(sourceItem && sourceItem.classList.contains("factor-snapshot-item--header-summary"));
     if (!sourceItem || !sourceFactorName) {
         return;
     }
-    if (!sourceContainer && !isPinned && !isSummary) {
+    if (!sourceContainer && !isPinned) {
         return;
     }
     if (!sourceGroupId && !isPinned) {
@@ -2328,10 +2397,7 @@ function endFactorGroupDrag(event) {
         suppressFactorSnapshotClickUntil = Date.now() + 300;
         const { sourceBlock, dropTargetBlock, dropPosition, listEl, dropRuleSide } = factorGroupDragState;
         if (sourceBlock && (dropRuleSide === "buy" || dropRuleSide === "sell")) {
-            const summaryFactorEl = sourceBlock.querySelector(".factor-group-summary-row[data-factor-name]");
-            const summaryFactorName = summaryFactorEl
-                ? String(summaryFactorEl.getAttribute("data-factor-name") || "").trim()
-                : "";
+            const summaryFactorName = String(sourceBlock.getAttribute("data-primary-factor") || "").trim();
             if (summaryFactorName) {
                 addBacktestRule(dropRuleSide, summaryFactorName);
             }
@@ -2368,72 +2434,52 @@ if (factorSelect) {
         await selectFactorAndRefresh(factorSelect.value);
     });
 }
-if (exportFactorSelect && exportFactorSummary) {
-    exportFactorSelect.addEventListener("change", () => {
-        const options = buildExportSummaryFactorOptions(currentFactorSnapshotPayload);
-        const selectedValue = String(exportFactorSelect.value || "").trim();
-        const selectedOption = options.find((item) => item.value === selectedValue) || {
-            value: selectedValue,
-            label: exportFactorSelect.options[exportFactorSelect.selectedIndex]
-                ? exportFactorSelect.options[exportFactorSelect.selectedIndex].text
-                : "未选择",
-        };
-        exportFactorSummary.textContent = formatExportSelectedFactorSummaryText(selectedOption);
+if (exportDialog) {
+    exportSymbolsBtn.addEventListener("click", openExportFactorDialog);
+    // 在弹窗中使用键盘时，保留原生对话框交互并隔离看板快捷键。
+    exportDialog.addEventListener("keydown", event => event.stopPropagation());
+    exportDialog.addEventListener("cancel", event => {
+        if (exportSession?.saving) event.preventDefault();
     });
-}
-if (exportSymbolsBtn) {
-    exportSymbolsBtn.addEventListener("click", async () => {
-        if (currentInterval !== "1day") {
-            logUiHint("仅支持在 1day 周期导出因子排名");
-            return;
-        }
-        const factor = exportFactorSelect ? String(exportFactorSelect.value || "").trim() : "";
-        if (!factor) {
-            logUiHint("请先在筛选列表选择一个主因子");
-            return;
-        }
-        const exportTime = Number.isFinite(currentFactorSnapshotTime) ? Number(currentFactorSnapshotTime) : Number(lastBarTime);
-        if (!Number.isFinite(exportTime)) {
-            logUiHint("当前没有可导出的时间点");
-            return;
-        }
-        exportSymbolsBtn.disabled = true;
-        const oldText = exportSymbolsBtn.textContent;
-        exportSymbolsBtn.textContent = "导出中...";
+    exportCancel.addEventListener("click", () => exportDialog.close());
+    exportSearch.addEventListener("input", () => {
+        if (exportSession?.ready) renderExportGroups(exportSession);
+    });
+    exportList.addEventListener("toggle", event => {
+        const details = event.target;
+        if (!exportSession || !exportList.contains(details) || exportSearch.value.trim()) return;
+        if (details.open) exportSession.expanded.add(details.dataset.groupId);
+        else exportSession.expanded.delete(details.dataset.groupId);
+    }, true);
+    exportList.addEventListener("change", event => {
+        if (!event.target.matches('input[name="export-factor"]')) return;
+        exportSession.selected = event.target.value;
+        exportStatus.textContent = "已选 " + getDisplayLabelForFactorColumn(exportSession.selected);
+        exportConfirm.disabled = false;
+    });
+    exportConfirm.addEventListener("click", async () => {
+        const session = exportSession;
+        if (!session?.selected || session.saving) return;
+        session.saving = true;
+        exportConfirm.disabled = true;
+        exportCancel.disabled = true;
+        exportSearch.disabled = true;
+        exportList.inert = true;
+        exportStatus.textContent = "正在导出…";
         try {
-            const payload = await exportFactorRankCsv(exportTime, factor);
-            const filePath = payload && payload.file_path ? String(payload.file_path) : "";
-            const rowCount = payload && payload.meta ? Number(payload.meta.row_count || 0) : 0;
-            logUiHint("导出完成: " + rowCount + " rows");
-            if (filePath) {
-                alert("导出完成\n" + filePath);
-            }
-        } catch (err) {
-            const message = err instanceof Error ? err.message : "导出失败";
-            logUiHint("导出失败: " + message);
-            alert("导出失败\n" + message);
+            const result = await exportFactorRankCsv(session.time, session.selected);
+            exportDialog.close();
+            logUiHint("导出完成，共 " + result.meta.row_count + " 个标的");
+            alert("导出完成，共 " + result.meta.row_count + " 个标的\n" + result.file_path);
+        } catch (error) {
+            exportStatus.textContent = "导出失败：" + error.message;
         } finally {
-            exportSymbolsBtn.textContent = oldText;
-            exportSymbolsBtn.disabled = false;
-            updateExportFactorOptions();
-            if (exportFactorDetails) {
-                exportFactorDetails.open = false;
-            }
+            session.saving = false;
+            exportList.inert = false;
+            exportSearch.disabled = false;
+            exportCancel.disabled = false;
+            exportConfirm.disabled = false;
         }
-    });
-}
-if (paramTraverseToggle) {
-    const applyParamTraverseToggleUi = () => {
-        paramTraverseToggle.setAttribute("aria-pressed", paramTraverseSwitchOn ? "true" : "false");
-        paramTraverseToggle.classList.toggle("param-traverse-toggle-on", paramTraverseSwitchOn);
-    };
-    applyParamTraverseToggleUi();
-    paramTraverseToggle.addEventListener("click", () => {
-        paramTraverseSwitchOn = !paramTraverseSwitchOn;
-        applyParamTraverseToggleUi();
-        refreshOptunaControlsVisibility();
-        ensureAllRulesTraverseFields();
-        renderBacktestRulePanels();
     });
 }
 

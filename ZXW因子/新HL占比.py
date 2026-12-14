@@ -59,8 +59,10 @@ BUNDLE_ID = "new_hl_ratio"
 _DEFAULT_LOOKBACK_DAYS = 60
 
 FACTOR_LOOKBACK_DAYS: dict[str, int] = {
-    "new_high_ratio_20d": 40,
-    "new_low_ratio_20d": 40,
+    # 两层20根滚动合计需要39根有效行情；40自然日并不是40根K线。
+    # 与其他有限窗口因子一致，为周末及长假显式预留自然日预算。
+    "new_high_ratio_20d": 120,
+    "new_low_ratio_20d": 120,
 }
 
 

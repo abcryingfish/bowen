@@ -28,11 +28,18 @@ from 纯技术面因子_bundle import (  # noqa: E402
     get_factor_catalog,
     get_factor_lookback_config,
     iter_pure_technical_factor_bundles,
+    compute_pure_indicator_incremental,
+    pure_indicator_implementation_signature,
+    PURE_STATE_VERSION,
 )
+from 因子热缓存管理 import (IndependentFactorState,load_independent_input_contract,
+    commit_independent_input_contract,market_input_prefixes,load_factor_production_scope)
 from 纯技术面因子.AMA import (  # noqa: E402
     ama_state_cache_covers,
     commit_ama_state_cache,
     discard_pending_ama_states,
+    load_ama_state_cache,
+    _ama_state_usable,
 )
 
 
@@ -227,28 +234,31 @@ def _apply_segment_backward(
         return market, 0
     factor_by_code = _load_segment_factor_series(
         wide_xdy_base_path,
-        set(market["htsc_code"].astype(str).str.upper()),
+        set(market["htsc_code"].drop_duplicates().astype(str).str.upper()),
     )
     output = market.copy()
     output["time"] = pd.to_datetime(output["time"]).dt.normalize()
+    columns = ["open", "high", "low", "close"]
+    prices = output[columns].to_numpy(dtype=float, copy=True)
+    all_dates = pd.DatetimeIndex(output["time"])
     matched_rows = 0
-    for code, index_labels in output.groupby("htsc_code", sort=False).groups.items():
+    # 按位置更新同一价格数组，避免每股.loc取四列时反复复制全市场价格块。
+    for code, positions in output.groupby("htsc_code", sort=False).indices.items():
         backward = factor_by_code.get(str(code).upper())
         if backward is None or backward.empty:
             continue
-        row_index = list(index_labels)
-        dates = output.loc[row_index, "time"]
-        locations = backward.index.searchsorted(pd.DatetimeIndex(dates), side="right") - 1
+        locations = backward.index.searchsorted(all_dates.take(positions), side="right") - 1
         covered = locations >= 0
-        factors = np.ones(len(dates), dtype=float)
+        factors = np.ones(len(positions), dtype=float)
         factors[covered] = backward.to_numpy(dtype=float)[locations[covered]]
-        values = output.loc[row_index, ["open", "high", "low", "close"]].to_numpy(dtype=float)
+        values = prices[positions]
         with np.errstate(over="ignore", invalid="ignore"):
             adjusted_values = values * factors[:, None]
         if (np.isfinite(values) & ~np.isfinite(adjusted_values)).any():
             raise FloatingPointError(f"分段复权后价格溢出: {code}")
-        output.loc[row_index, ["open", "high", "low", "close"]] = adjusted_values
-        matched_rows += len(row_index)
+        prices[positions] = adjusted_values
+        matched_rows += len(positions)
+    output[columns] = prices
     return output, matched_rows
 
 
@@ -558,6 +568,47 @@ def build_incremental_plan(
     return pd.DataFrame(rows)
 
 
+def _ama_requires_full_replay(plan: pd.DataFrame, states: dict) -> bool:
+    """补历史/同日缺口不能把递推种子误当成完整历史结果缓存。"""
+    for row in plan.to_dict("records"):
+        if row["indicator"] != "AMA" or row["status"] == "up_to_date":
+            continue
+        if pd.isna(row["save_start"]):
+            continue
+        if row["missing_codes"] or any(
+            pd.Timestamp(row["save_start"]) <= pd.Timestamp(state["last_dt"])
+            for state in states.values()
+        ):
+            return True
+    return False
+
+
+def _ama_independent_read_batches(plan, codes, states, history_start, batch_size):
+    """已有种子按自身尾部续算，缺失/旧日结果仅影响对应证券。"""
+    grouped = {}
+    rows = plan.loc[plan.indicator.eq("AMA") & plan.status.ne("up_to_date")].to_dict("records")
+    for code in codes:
+        state = states.get(code)
+        usable = _ama_state_usable(state, period=10, fast_sc=2, slow_sc=30)
+        replay = any(code in row["missing_codes"] or pd.isna(row["last_dt"])
+                     or (state and pd.Timestamp(row["last_dt"]) < pd.Timestamp(state["last_dt"]))
+                     for row in rows)
+        if usable and not replay and not np.any(np.asarray(state["ama_tail"]) == 0):
+            read_start = max(pd.Timestamp(history_start), pd.Timestamp(state["tail_dates"][0]))
+            mode = "state_incremental"
+        else:
+            read_start = pd.Timestamp(history_start)
+            mode = "history_replay" if replay and state else "missing_state_initialize"
+        grouped.setdefault((read_start, mode), []).append(code)
+    result = []
+    for (read_start, mode), members in grouped.items():
+        size = max(1, int(batch_size) or len(members))
+        for offset in range(0, len(members), size):
+            result.append(dict(codes=members[offset:offset+size], read_start=read_start,
+                               mode=mode, replay=mode == "history_replay"))
+    return result
+
+
 def _factor_month_to_long_polars(
     factor_df: pd.DataFrame,
     month_start: pd.Timestamp,
@@ -570,6 +621,26 @@ def _factor_month_to_long_polars(
     sliced = factor_df.loc[keep].copy()
     sliced.index = index[keep]
     sliced.index.name = "time"
+    # 标准计算矩阵已按唯一股票/日期排列。直接构造三列，避免每月对数百列逐列melt。
+    # 非标准输入继续原路径，保持重复键、非数值列等既有处理行为。
+    if (sliced.index.is_unique and sliced.columns.is_unique and len(sliced.columns)
+            and all(isinstance(code, str) and code != "time" for code in sliced.columns)
+            and all(isinstance(dtype, np.dtype) and dtype.kind in "fiu" for dtype in sliced.dtypes)):
+        raw_values = sliced.to_numpy().ravel(order="F")
+        if np.isinf(raw_values).any():
+            raise FloatingPointError("纯技术因子包含 inf/-inf，拒绝落盘")
+        result = pl.DataFrame({
+            "time": np.tile(sliced.index.to_numpy(dtype="datetime64[us]"), len(sliced.columns)),
+            "htsc_code": np.repeat(sliced.columns.to_numpy(dtype=str), len(sliced.index)),
+            "value": raw_values,
+        }).with_columns(
+            pl.col("time").cast(pl.Datetime),
+            pl.col("htsc_code").cast(pl.Utf8),
+            pl.col("value").cast(pl.Float32).fill_nan(None),
+        ).sort(SIGNAL_KEY_COLUMNS)
+        if result.select(pl.col("value").is_infinite().any()).item():
+            raise FloatingPointError("纯技术因子转为 float32 后溢出，拒绝落盘")
+        return result
     long_df = (
         sliced.reset_index()
         .melt(id_vars="time", var_name="htsc_code", value_name="value")
@@ -650,6 +721,7 @@ def _write_factor_range(
     output_base_dir: str | Path,
     start_date: pd.Timestamp,
     end_date: pd.Timestamp,
+    observed: pd.DataFrame | None = None,
 ) -> tuple[str, int, int]:
     months = 0
     rows = 0
@@ -658,6 +730,16 @@ def _write_factor_range(
         frame = _factor_month_to_long_polars(factor_df, max(start_date, month_start), month_end)
         if frame is None or frame.is_empty():
             continue
+        if observed is not None:
+            mask = observed.reindex(index=factor_df.index, columns=factor_df.columns).fillna(False)
+            positions = np.nonzero(mask.to_numpy(dtype=bool))
+            keys = pl.DataFrame({
+                "time": pd.DatetimeIndex(factor_df.index).to_numpy(dtype="datetime64[us]")[positions[0]],
+                "htsc_code": factor_df.columns.to_numpy(dtype=str)[positions[1]],
+            }).with_columns(pl.col("time").cast(pl.Datetime), pl.col("htsc_code").cast(pl.Utf8))
+            frame = frame.join(keys, on=["time", "htsc_code"], how="semi")
+            if frame.is_empty():
+                continue
         month_dir = _factor_root(output_base_dir, factor_name) / f"year={month_start.year:04d}" / f"month={month_start.month:02d}"
         part_path = month_dir / f"part_{int(time.time() * 1000)}_{os.getpid()}_{uuid.uuid4().hex}.parquet"
         _write_parquet_atomic(frame, part_path)
@@ -672,6 +754,7 @@ def write_factor_parts(
     output_base_dir: str | Path,
     save_ranges: dict[str, tuple[pd.Timestamp, pd.Timestamp]],
     max_workers: int = 4,
+    observed: pd.DataFrame | None = None,
 ) -> set[str]:
     tasks = []
     for factor_name, frame in factor_dfs.items():
@@ -686,13 +769,13 @@ def write_factor_parts(
     workers = max(1, min(int(max_workers), len(tasks)))
     if workers == 1:
         results = [
-            _write_factor_range(name, frame, output_base_dir, start, end)
+            _write_factor_range(name, frame, output_base_dir, start, end, observed)
             for name, frame, start, end in tasks
         ]
     else:
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {
-                executor.submit(_write_factor_range, name, frame, output_base_dir, start, end): name
+                executor.submit(_write_factor_range, name, frame, output_base_dir, start, end, observed): name
                 for name, frame, start, end in tasks
             }
             results = [future.result() for future in as_completed(futures)]
@@ -724,6 +807,7 @@ def _compact_month(
     overwrite: bool = False,
     replace_start: pd.Timestamp | None = None,
     replace_end: pd.Timestamp | None = None,
+    replace_codes: Sequence[str] | None = None,
 ) -> tuple[int, int]:
     part_paths = sorted(month_dir.glob("part_*.parquet"))
     if not part_paths:
@@ -735,6 +819,14 @@ def _compact_month(
         pl.concat(new_frames, how="vertical_relaxed", rechunk=True)
         .unique(SIGNAL_KEY_COLUMNS, keep="last", maintain_order=True)
     )
+    if replace_codes is not None:
+        replace_codes = list(dict.fromkeys(str(code).strip().upper() for code in replace_codes))
+        if not replace_codes or any(not code for code in replace_codes):
+            raise ValueError("定向合并代码范围不能为空")
+        if not overwrite:
+            raise ValueError("定向替换代码范围只能用于修复合并")
+        if new_df.filter(~pl.col("htsc_code").is_in(replace_codes)).height:
+            raise ValueError("待合并分片包含修复范围外代码，保留原件并停止")
     merged_path = month_dir / "merged.parquet"
     old_df = _read_signal_parquet(merged_path)
     if old_df is None:
@@ -743,7 +835,12 @@ def _compact_month(
         if replace_start is not None and replace_end is not None:
             start = _normalize_date(replace_start)
             end = _normalize_date(replace_end)
-            old_df = old_df.filter((pl.col("time") < start) | (pl.col("time") > end))
+            replace_mask = (pl.col("time") >= start) & (pl.col("time") <= end)
+            if replace_codes is not None:
+                replace_mask = replace_mask & pl.col("htsc_code").is_in(replace_codes)
+            old_df = old_df.filter(~replace_mask)
+        elif replace_codes is not None:
+            old_df = old_df.filter(~pl.col("htsc_code").is_in(replace_codes))
         else:
             old_df = old_df.clear()
         save_df = (
@@ -773,6 +870,7 @@ def compact_signal_daily_parts(
     overwrite: bool = False,
     replace_start: pd.Timestamp | None = None,
     replace_end: pd.Timestamp | None = None,
+    replace_codes: Sequence[str] | None = None,
 ) -> tuple[int, int]:
     root = Path(base_dir)
     if not root.exists():
@@ -801,6 +899,7 @@ def compact_signal_daily_parts(
                 overwrite=overwrite,
                 replace_start=replace_start,
                 replace_end=replace_end,
+                replace_codes=replace_codes,
             )
             for month_dir in month_dirs
         ]
@@ -814,6 +913,7 @@ def compact_signal_daily_parts(
                     overwrite,
                     replace_start,
                     replace_end,
+                    replace_codes,
                 )
                 for month_dir in month_dirs
             ]
@@ -826,7 +926,22 @@ def compact_signal_daily_parts(
     return touched_months, total_parts
 
 
-def _build_price_matrices(frame: pd.DataFrame) -> tuple[pd.DataFrame, ...]:
+def _load_stock_trading_dates(stock_base_path, start_date, end_date) -> pd.DatetimeIndex:
+    """生产输入层读取真实股票交易日；不在通用指标内隐式读取本机日历。"""
+    paths = _market_paths([stock_base_path], start_date, end_date)
+    with duckdb.connect(config={"threads": 1}) as calendar_connection:
+        frame = calendar_connection.execute(
+            "SELECT DISTINCT CAST(time AS DATE) AS trade_date FROM read_parquet(?, "
+            "union_by_name=true, hive_partitioning=true) WHERE CAST(time AS DATE) "
+            "BETWEEN ? AND ? ORDER BY trade_date",
+            [[str(path) for path in paths], pd.Timestamp(start_date).date(), pd.Timestamp(end_date).date()],
+        ).df()
+    if frame.empty:
+        raise ValueError("目标区间没有真实股票交易日，不能用指数基点推断交易日")
+    return pd.DatetimeIndex(frame["trade_date"]).normalize()
+
+
+def _build_price_matrices(frame: pd.DataFrame, *, trading_dates=None) -> tuple[pd.DataFrame, ...]:
     if frame.empty:
         raise ValueError("日线数据为空，无法计算因子")
     data = frame.copy()
@@ -838,12 +953,15 @@ def _build_price_matrices(frame: pd.DataFrame) -> tuple[pd.DataFrame, ...]:
         .sort_index()
         .unstack("htsc_code")
     )
-    valid_bar = wide["close"].notna()
-    O = wide["open"].ffill().astype(float)
-    H = wide["high"].ffill().astype(float)
-    L = wide["low"].ffill().astype(float)
-    C = wide["close"].ffill().astype(float)
-    V = wide["volume"].fillna(0.0).astype(float)
+    valid_bar = data.assign(__observed=True).pivot(
+        index="time", columns="htsc_code", values="__observed"
+    ).reindex(index=wide.index, columns=wide["close"].columns).fillna(False).astype(bool)
+    if trading_dates is not None:
+        valid_bar.loc[~valid_bar.index.isin(pd.DatetimeIndex(trading_dates).normalize()), :] = False
+    # 有真实行但价格缺失必须保留未知，不能当停牌填充；排除日不能污染之后的填充。
+    O, H, L, C = (wide[field].astype(float).where(
+        valid_bar, wide[field].where(valid_bar).ffill()) for field in ("open", "high", "low", "close"))
+    V = wide["volume"].astype(float).where(valid_bar, 0.0)
     return O, H, L, C, V, valid_bar
 
 
@@ -877,6 +995,7 @@ def _bootstrap_ama_state_once(
     start_date: pd.Timestamp,
     end_date: pd.Timestamp,
     state_cache_path: Path,
+    trading_dates: pd.DatetimeIndex | None = None,
 ) -> None:
     """一次读取 close，再按代码切片建立 AMA 状态，避免重复扫描 parquet。"""
     from 纯技术面因子.AMA import build_ama_factor_matrices_with_state
@@ -890,6 +1009,8 @@ def _bootstrap_ama_state_once(
         target_codes=target_codes,
     )
     print(f"AMA bootstrap 一次性行情读取完成: rows={len(market)}，复权={adj_stats}")
+    if trading_dates is not None:
+        market = market[market["time"].isin(trading_dates)]
     close = (
         market.pivot_table(
             index="time",
@@ -963,6 +1084,130 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _run_independent_pure_factors(args, pending, *, available_codes, effective_end):
+    """正式尾部路径。每字段独立版本/状态；无种子仅初始化对应证券。"""
+    output_base = Path(args.output_base_dir)
+    requested_codes = _parse_tokens(args.target_codes, upper=True) or sorted(available_codes)
+    production_scope = load_factor_production_scope(output_base)
+    scoped = bool(args.target_codes or args.selected_indicators or args.target_factors
+                  or args.repair_start_date or args.read_only_state_cache)
+    state_dir = output_base / "_state"
+    market_bases = [args.stock_base_path, args.index_base_path, args.etf_base_path]
+    source_options=dict(market_bases=market_bases,adjustment_base=args.adj_factor_base_path,
+        segments_path=Path(args.wide_xdy_base_path).parent/"adj_factor_segments.parquet")
+    gate_path=state_dir/"pure_incremental_enabled.json"
+    gate,old_source=load_independent_input_contract(gate_path,**source_options)
+    source=market_input_prefixes(**source_options,through_date=effective_end,previous=old_source)
+    args._independent_input_contract=(gate_path,gate,source,source_options)
+    stores_to_commit = []
+    completed = set()
+    batch_size = int(args.code_batch_size or 160)
+    if batch_size < 1:
+        raise ValueError("独立纯技术增量的批次数量必须为正数")
+    for indicator in INDICATOR_NAMES:
+        indicator_plan = pending[pending["indicator"].eq(indicator)]
+        if indicator == "AMA" or indicator_plan.empty:
+            continue
+        factor_ids = indicator_plan["factor_id"].astype(str).tolist()
+        signature = pure_indicator_implementation_signature(indicator)
+        stores = {factor: IndependentFactorState(state_dir, factor, PURE_STATE_VERSION,
+            implementation_signature=signature) for factor in factor_ids}
+        if any(store.previous_asof and store.previous_asof>old_source["through_date"] for store in stores.values()):
+            raise ValueError("纯技术缓存晚于其来源证据，不能续算")
+        first_write = pd.Timestamp(indicator_plan["save_start"].min())
+        groups, initials = {}, {}
+        for code in requested_codes:
+            seeds = [store.before(code, first_write) for store in stores.values()]
+            if all(seed is not None for seed in seeds):
+                seed = seeds[0]
+                if any(other != seed for other in seeds[1:]):
+                    raise ValueError(f"同指标独立状态来源不一致，须核查: {indicator}/{code}")
+                initials[code] = seed["payload"]
+                read_start = pd.Timestamp(seed["payload"]["read_start"])
+                # 长期停牌/退市证券单独分组，不拖长其他股票的查询窗口。
+                group = read_start.strftime("%Y-%m")
+            else:
+                if production_scope:
+                    raise ValueError(f"既有股票缺少可续算缓存，禁止自动全历史初始化: {indicator}/{code}")
+                read_start = pd.Timestamp(args.start_date)
+                group = "bootstrap"
+            groups.setdefault(group, []).append((code, read_start))
+        for group, members in groups.items():
+            for offset in range(0, len(members), batch_size):
+                chunk = members[offset:offset + batch_size]
+                codes = [item[0] for item in chunk]
+                start = min(item[1] for item in chunk)
+                print(f"独立增量 {indicator}: mode={group} codes={len(codes)} read={start.date()}~{effective_end.date()}")
+                market, _ = load_adjusted_market_data(market_base_paths=market_bases,
+                    adj_factor_base_path=args.adj_factor_base_path,
+                    wide_xdy_base_path=args.wide_xdy_base_path,
+                    start_date=start, end_date=effective_end, target_codes=codes)
+                calendar = _load_stock_trading_dates(args.stock_base_path, start, effective_end)
+                O,H,L,C,V,valid = _build_price_matrices(market, trading_dates=calendar)
+                if C.empty:
+                    continue
+                factors, states = compute_pure_indicator_incremental(indicator,
+                    O=O,H=H,L=L,C=C,V=V,valid_bar=valid,
+                    initial_states={code:initials[code] for code in codes if code in initials})
+                for row in indicator_plan.itertuples():
+                    factor = row.factor_id
+                    frame = factors[factor]
+                    jobs = []
+                    if args.repair_start_date:
+                        jobs.append((frame, pd.Timestamp(args.repair_start_date), pd.Timestamp(args.repair_end_date)))
+                    elif pd.isna(row.last_dt):
+                        jobs.append((frame, pd.Timestamp(args.start_date), effective_end))
+                    else:
+                        last = pd.Timestamp(row.last_dt)
+                        missing = [code for code in row.missing_codes if code in frame.columns]
+                        if missing:
+                            jobs.append((frame[missing], pd.Timestamp(args.start_date), min(last,effective_end)))
+                        if last < effective_end:
+                            jobs.append((frame,last + pd.Timedelta(days=1),effective_end))
+                        missing_end = [code for code in row.missing_end_date_codes if code in frame.columns]
+                        if last >= effective_end and missing_end:
+                            jobs.append((frame[missing_end],effective_end,effective_end))
+                    for job, save_start, save_end in jobs:
+                        completed.update(write_factor_parts(factor_dfs={factor:job},
+                            output_base_dir=output_base,save_ranges={factor:(save_start,save_end)},
+                            max_workers=args.max_save_workers,observed=valid))
+                for code, payload in states.items():
+                    for store in stores.values():
+                        old = store.rows.get(code)
+                        if old is None or old["last_dt"] <= payload["last_date"]:
+                            store.stage(code,payload["last_date"],payload)
+        stores_to_commit.extend(stores.values())
+    # 提交时机由外层统一控制：所有指标写入并合并完成才可推进状态。
+    return completed, stores_to_commit, scoped
+
+
+def _commit_pure_checkpoint_inputs(args,effective_end,codes):
+    gate_path,gate,source,options=args._independent_input_contract
+    return commit_independent_input_contract(gate_path,gate,source,**options,
+        target_date=effective_end,codes=codes)
+
+
+def _recover_uncommitted_pure_plans(plan, state_dir, effective_end):
+    """输出先落盘而进程中断时，从原种子补状态；不重复重建已有历史。"""
+    import json
+    import pyarrow.parquet as pq
+    result = plan.copy()
+    for index, row in result.iterrows():
+        if row["indicator"] == "AMA":
+            continue
+        path = Path(state_dir)/"independent"/str(row["factor_id"])/"latest.parquet"
+        if not path.is_file():
+            continue
+        meta = json.loads((pq.read_schema(path).metadata or {}).get(b"zxw_state", b"{}"))
+        prior = pd.Timestamp(meta.get("asof_date"))
+        if pd.notna(prior) and prior < pd.Timestamp(effective_end):
+            result.loc[index, "status"] = "stale"
+            result.loc[index, "save_start"] = prior + pd.Timedelta(days=1)
+            result.loc[index, "save_end"] = effective_end
+            result.loc[index, "reason"] = "从未提交的原种子续算；已落盘日期不重复写入"
+    return result
+
+
 def run(args: argparse.Namespace) -> None:
     start = _normalize_date(args.start_date)
     requested_end = _normalize_date(args.end_date)
@@ -980,6 +1225,16 @@ def run(args: argparse.Namespace) -> None:
     output_base = Path(args.output_base_dir)
     market_bases = [args.stock_base_path, args.index_base_path, args.etf_base_path]
     target_codes = _parse_tokens(args.target_codes, upper=True)
+    production_scope = load_factor_production_scope(output_base)
+    if production_scope:
+        allowed_codes = set(production_scope["stock_codes"])
+        stock_codes, _ = get_market_coverage([args.stock_base_path], start, requested_end, None)
+        if not allowed_codes.issubset(stock_codes):
+            raise ValueError("生产范围包含非股票代码，拒绝纯技术计算")
+        if target_codes and not set(target_codes).issubset(allowed_codes):
+            raise ValueError("纯技术请求超出已授权既有股票范围")
+        target_codes = target_codes or sorted(allowed_codes)
+        print(f"[生产范围] 纯技术仅既有股票 {len(target_codes)} 只；不初始化新证券")
     selected_indicators = _parse_tokens(args.selected_indicators, upper=True)
     target_factors = set(_parse_tokens(args.target_factors))
     bootstrap_ama_state = bool(getattr(args, "bootstrap_ama_state", False))
@@ -1003,6 +1258,10 @@ def run(args: argparse.Namespace) -> None:
         if unknown_factors:
             raise ValueError(f"未知或未选中的因子: {', '.join(unknown_factors)}")
         factor_ids = [name for name in factor_ids if name in target_factors]
+    if production_scope:
+        factor_ids = [name for name in factor_ids if name in production_scope["factor_ids"]]
+        if not factor_ids:
+            raise ValueError("纯技术没有已授权既有股票字段")
 
     if not args.plan_only and not bootstrap_ama_state and not repair_mode:
         compact_signal_daily_parts(
@@ -1031,7 +1290,7 @@ def run(args: argparse.Namespace) -> None:
     )
     ama_state_path = output_base / "_state" / "ama_latest_state.parquet"
     lookback_config = get_factor_lookback_config()
-    if ama_state_cache_covers(ama_state_path, available_codes):
+    if not repair_mode and ama_state_cache_covers(ama_state_path, available_codes):
         lookback_config = dict(lookback_config)
         lookback_config["full_history_factor_keys"] = [
             factor_id
@@ -1040,6 +1299,8 @@ def run(args: argparse.Namespace) -> None:
         ]
         print(f"AMA 状态快照覆盖完整，启用尾部续算: {ama_state_path}")
     else:
+        if production_scope and not repair_mode:
+            raise ValueError("既有股票 AMA 缓存不完整，禁止自动全历史初始化")
         print(f"AMA 状态快照缺失或覆盖不完整，保留全历史 bootstrap: {ama_state_path}")
 
     plan = build_incremental_plan(
@@ -1084,6 +1345,15 @@ def run(args: argparse.Namespace) -> None:
         plan.loc[ama_rows, "save_start"] = pd.NaT
         plan.loc[ama_rows, "save_end"] = pd.NaT
         plan.loc[ama_rows, "reason"] = "显式建立 AMA 状态快照"
+    ama_full_replay = (not bootstrap_ama_state and _ama_requires_full_replay(
+        plan, {code: state for code, state in load_ama_state_cache(ama_state_path).items()
+               if code in available_codes}))
+    if ama_full_replay:
+        replay_rows = plan["indicator"].eq("AMA") & plan["status"].ne("up_to_date")
+        plan.loc[replay_rows, "compute_start"] = start
+        print("AMA 补历史/重复日缺口：从固定历史起点重放，不写入当前状态")
+    if not repair_mode and (output_base/"_state/pure_incremental_enabled.json").is_file():
+        plan = _recover_uncommitted_pure_plans(plan, output_base/"_state", effective_end)
     _print_plan(plan)
     if args.plan_only:
         return
@@ -1097,6 +1367,7 @@ def run(args: argparse.Namespace) -> None:
             start_date=start,
             end_date=effective_end,
             state_cache_path=ama_state_path,
+            trading_dates=_load_stock_trading_dates(args.stock_base_path, start, effective_end),
         )
         return
 
@@ -1104,6 +1375,28 @@ def run(args: argparse.Namespace) -> None:
     if pending.empty:
         print("全部纯技术面因子已是最新，无需计算。")
         return
+
+    independent_enabled = (output_base / "_state" / "pure_incremental_enabled.json").is_file()
+    independent_completed, independent_stores, independent_scoped = set(), [], True
+    independent_pending = pending[pending["indicator"].ne("AMA")]
+    if independent_enabled and not independent_pending.empty:
+        independent_completed, independent_stores, independent_scoped = _run_independent_pure_factors(
+            args, independent_pending, available_codes=available_codes, effective_end=effective_end)
+        pending = pending[pending["indicator"].eq("AMA")].copy()
+        if pending.empty:
+            if not args.no_compact:
+                compact_signal_daily_parts(output_base, factor_names=sorted(independent_completed),
+                    workers=args.compact_workers, overwrite=repair_mode,
+                    replace_start=repair_start, replace_end=repair_end,
+                    replace_codes=(target_codes or None) if repair_mode else None)
+            if not args.no_compact and not independent_scoped:
+                _commit_pure_checkpoint_inputs(args,effective_end,available_codes)
+            for store in independent_stores:
+                store.commit(effective_end, batch_complete=not args.no_compact,
+                    scoped_run=independent_scoped, expected_codes=target_codes or available_codes,
+                    provenance={"input_mode":"adjusted_real_bars", "completion":"all_selected_indicators_written"})
+            print(f"纯技术面独立增量完成，因子={len(independent_completed)}")
+            return
 
     shared_compute_start = pd.Timestamp(pending["compute_start"].min()).floor("D")
     requested_codes = target_codes or sorted(available_codes)
@@ -1117,27 +1410,41 @@ def run(args: argparse.Namespace) -> None:
             requested_codes[index:index + batch_size]
             for index in range(0, len(requested_codes), batch_size)
         ]
+    ama_read_batches = None
+    if not repair_mode and set(pending["indicator"]) == {"AMA"}:
+        ama_read_batches = _ama_independent_read_batches(
+            pending, requested_codes, load_ama_state_cache(ama_state_path), start, batch_size)
+        code_batches = [item["codes"] for item in ama_read_batches]
     print(
         f"\n分批加载共享行情: {shared_compute_start.date()} ~ {effective_end.date()}，"
         f"代码={len(requested_codes)}，批次={len(code_batches)}，每批上限={batch_size or len(requested_codes)}"
     )
     completed_factors: set[str] = set()
     pending_factor_ids = pending["factor_id"].astype(str).tolist()
+    trading_dates = _load_stock_trading_dates(args.stock_base_path, shared_compute_start, effective_end)
     for code_batch_index, code_batch in enumerate(code_batches, start=1):
+        batch_compute_start = shared_compute_start
+        batch_ama_replay = ama_full_replay
+        if ama_read_batches is not None:
+            own_plan = ama_read_batches[code_batch_index-1]
+            batch_compute_start = own_plan["read_start"]
+            batch_ama_replay = own_plan["replay"]
+            print(f"AMA独立读取: mode={own_plan['mode']} codes={len(code_batch)} "
+                  f"read={batch_compute_start.date()}~{effective_end.date()}")
         print(
             f"\n代码批次 [{code_batch_index}/{len(code_batches)}]: "
-            f"{len(code_batch)} 只，行情区间 {shared_compute_start.date()} ~ {effective_end.date()}"
+            f"{len(code_batch)} 只，行情区间 {batch_compute_start.date()} ~ {effective_end.date()}"
         )
         market, adj_stats = load_adjusted_market_data(
             market_base_paths=market_bases,
             adj_factor_base_path=args.adj_factor_base_path,
             wide_xdy_base_path=args.wide_xdy_base_path,
-            start_date=shared_compute_start,
+            start_date=batch_compute_start,
             end_date=effective_end,
             target_codes=code_batch,
         )
         print(f"复权覆盖: {adj_stats}")
-        O_all, H_all, L_all, C_all, V_all, valid_bar_all = _build_price_matrices(market)
+        O_all, H_all, L_all, C_all, V_all, valid_bar_all = _build_price_matrices(market, trading_dates=trading_dates)
         del market
         gc.collect()
 
@@ -1146,6 +1453,8 @@ def run(args: argparse.Namespace) -> None:
             if indicator_plan.empty:
                 continue
             compute_start = pd.Timestamp(indicator_plan["compute_start"].min()).floor("D")
+            if indicator == "AMA" and ama_read_batches is not None:
+                compute_start = batch_compute_start
             selected_factor_ids = indicator_plan["factor_id"].astype(str).tolist()
             print(
                 f"开始指标 {indicator}: 计算区间 {compute_start.date()} ~ "
@@ -1167,7 +1476,7 @@ def run(args: argparse.Namespace) -> None:
                     valid_bar=valid_bar,
                     selected_indicators=[indicator],
                     selected_factors=selected_factor_ids,
-                    ama_state_cache_path=ama_state_path if indicator == "AMA" else None,
+                    ama_state_cache_path=ama_state_path if indicator == "AMA" and not batch_ama_replay else None,
                     ama_state_only=bootstrap_ama_state and indicator == "AMA",
                 )
             )
@@ -1224,6 +1533,7 @@ def run(args: argparse.Namespace) -> None:
                         output_base_dir=output_base,
                         save_ranges=save_ranges,
                         max_workers=args.max_save_workers,
+                        observed=valid_bar,
                     )
                 )
             if indicator == "AMA":
@@ -1252,7 +1562,20 @@ def run(args: argparse.Namespace) -> None:
             overwrite=repair_mode,
             replace_start=repair_start,
             replace_end=repair_end,
+            replace_codes=(target_codes or None) if repair_mode else None,
         )
+        if independent_completed:
+            compact_signal_daily_parts(output_base, factor_names=sorted(independent_completed),
+                workers=args.compact_workers, overwrite=repair_mode,
+                replace_start=repair_start, replace_end=repair_end,
+                replace_codes=(target_codes or None) if repair_mode else None)
+    if independent_stores and not args.no_compact and not independent_scoped:
+        _commit_pure_checkpoint_inputs(args,effective_end,available_codes)
+    for store in independent_stores:
+        store.commit(effective_end, batch_complete=not args.no_compact,
+            scoped_run=independent_scoped, expected_codes=available_codes,
+            provenance={"input_mode":"adjusted_real_bars", "completion":"all_selected_indicators_written"})
+    completed_factors.update(independent_completed)
     print(f"纯技术面因子增量生成完成，写入因子数={len(completed_factors)}")
 
 

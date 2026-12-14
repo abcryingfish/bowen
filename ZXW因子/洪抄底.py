@@ -149,7 +149,11 @@ def build_bottom_fishing_factor_bundle(
     H: pd.DataFrame,
     L: pd.DataFrame,
     C: pd.DataFrame,
+    *, initial_states=None, final_states=None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
+    if initial_states is not None or final_states is not None:
+        return _continue_hong_bottom(O,H,L,C,initial_states or {},
+            final_states if final_states is not None else {})
     index, columns = C.index, C.columns
 
     llv_3 = LLV(L, 3, index, columns)
@@ -165,12 +169,15 @@ def build_bottom_fishing_factor_bundle(
     prev_llv_400 = REF(llv_400, 1, index, columns)
     prev_llv_1000 = REF(llv_1000, 1, index, columns)
 
-    ultra_mini_bottom = (L <= prev_llv_3) & _history_ready_mask(4, index, columns)
-    mini_bottom = (L <= prev_llv_7) & _history_ready_mask(8, index, columns)
-    small_bottom = (L <= prev_llv_20) & _history_ready_mask(21, index, columns)
-    major_bottom = (L <= prev_llv_200) & _history_ready_mask(201, index, columns)
-    near_historical_bottom = (L <= prev_llv_400) & _history_ready_mask(401, index, columns)
-    historical_bottom = (L <= prev_llv_1000) & _history_ready_mask(1001, index, columns)
+    # 宽表可包含新股上市前的空行，预热只能累计本股真实行情。
+    # 停牌内部缺口仍由既有 valid_bar 调用层压缩；这里不改变滚动窗口。
+    history_count = L.notna().cumsum()
+    ultra_mini_bottom = (L <= prev_llv_3) & history_count.ge(4)
+    mini_bottom = (L <= prev_llv_7) & history_count.ge(8)
+    small_bottom = (L <= prev_llv_20) & history_count.ge(21)
+    major_bottom = (L <= prev_llv_200) & history_count.ge(201)
+    near_historical_bottom = (L <= prev_llv_400) & history_count.ge(401)
+    historical_bottom = (L <= prev_llv_1000) & history_count.ge(1001)
     ultra_mini_signal_low = L.where(ultra_mini_bottom)
     mini_signal_low = L.where(mini_bottom)
     small_signal_low = L.where(small_bottom)
@@ -274,6 +281,65 @@ def build_bottom_fishing_factor_bundle(
     }
 
 
+def _continue_hong_bottom(O,H,L,C,initial_states,final_states):
+    """最近1000根真实低点与六类最近触发后的最高价，各自顺序续算。"""
+    import copy
+    windows={"historical_bottom":1000,"near_historical_bottom":400,
+        "major_bottom":200,"small_bottom":20,"mini_bottom":7,"ultra_mini_bottom":3}
+    labels={"historical_bottom":"历史大底","near_historical_bottom":"近历史大底",
+        "major_bottom":"大底","small_bottom":"小底","mini_bottom":"迷你底","ultra_mini_bottom":"超迷你底"}
+    scores={"historical_bottom":3.0,"near_historical_bottom":2.0,"major_bottom":1.0,
+        "small_bottom":1.0,"mini_bottom":0.5,"ultra_mini_bottom":0.25}
+    output={"hong_"+name:pd.DataFrame(np.nan,index=C.index,columns=C.columns)
+            for name in [*windows,"bottom_fishing_score"]}
+    missing=[code for code in C.columns if code not in initial_states]
+    if missing:
+        full=build_bottom_fishing_factor_bundle(O[missing],H[missing],L[missing],C[missing])
+        for name,frame in full["factor_dfs"].items():output[name].loc[:,missing]=frame
+        for code in missing:
+            if not len(C):continue
+            recent={}
+            for name in windows:
+                positions=np.flatnonzero(full["factor_dfs"]["hong_"+name][code].to_numpy(bool))
+                if len(positions):
+                    last=int(positions[-1]); high=H[code].iloc[last:].max()
+                    recent[name]=dict(low=float(L[code].iloc[last]),high=float(high) if np.isfinite(high) else None)
+            final_states[code]=dict(last_date=str(pd.Timestamp(C.index[-1]).date()),
+                count=int(L[code].notna().sum()),
+                lows=[float(x) if np.isfinite(x) else None for x in L[code].iloc[-1000:]],
+                recent=recent)
+    for code in C.columns:
+        if code not in initial_states:continue
+        state=copy.deepcopy(initial_states[code]);lows=list(state["lows"]);recent=state["recent"]
+        count=int(state["count"])
+        for date in C.index:
+            low,high=float(L.at[date,code]),float(H.at[date,code]);count+=int(np.isfinite(low))
+            for name,window in windows.items():
+                history=np.asarray([np.nan if x is None else x for x in lows[-window:]],float)
+                triggered=bool(count>=window+1 and np.isfinite(low)
+                    and np.isfinite(history).any() and low<=np.nanmin(history))
+                output["hong_"+name].at[date,code]=float(triggered)
+                if triggered:
+                    recent[name]=dict(low=low,high=high if np.isfinite(high) else None)
+                elif name in recent and np.isfinite(high):
+                    old=recent[name]["high"]
+                    recent[name]["high"]=max(old,high) if old is not None else high
+            score=0.0
+            for name in windows:
+                event=recent.get(name)
+                if event and event["low"]>0 and event["high"] is not None:
+                    rise=(event["high"]-event["low"])/event["low"]
+                    if rise < (0.05 if name=="ultra_mini_bottom" else 0.20):
+                        score=scores[name];break
+            output["hong_bottom_fishing_score"].at[date,code]=score
+            lows.append(low if np.isfinite(low) else None);lows=lows[-1000:]
+        if len(C):
+            final_states[code]=dict(last_date=str(pd.Timestamp(C.index[-1]).date()),
+                count=count,lows=lows,recent=recent)
+    return dict(factor_dfs=output,factor_name_map={
+        **{"洪"+label:"hong_"+name for name,label in labels.items()},"洪抄底总分":"hong_bottom_fishing_score"})
+
+
 BUNDLE_ID = "hong_bottom_fishing"
 _DEFAULT_LOOKBACK_DAYS = 1100
 
@@ -289,8 +355,16 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, object]:
+    # 200/400/1000 是有效 K 线根数，不能当作自然日预算。
+    # 总分还持有最近一次底部状态，无固定有限窗口。复用主生成器已有
+    # 全历史规划，避免长停牌后仍不足窗并将缺失历史误记为零。
+    full_history = {"hong_major_bottom", "hong_near_historical_bottom",
+                    "hong_historical_bottom", "hong_bottom_fishing_score"}
+    windows = {key: (50000 if key in full_history else value)
+               for key, value in FACTOR_LOOKBACK_DAYS.items()}
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
+        "full_history_factor_keys": sorted(full_history),
     }

@@ -2,9 +2,58 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 import warnings
+import math
 
 import numpy as np
 import pandas as pd
+from numba import njit
+
+
+@njit(cache=__name__ in {"均线因子", "ZXW因子.均线因子"})
+def _zxw_fixed_window_mean(values, window):
+    """独立窗口的补偿求和，避免全历史和1300根回放的累计舍入差。"""
+    rows, columns = values.shape
+    result = np.full((rows, columns), np.nan)
+    for column in range(columns):
+        for end in range(window - 1, rows):
+            start = end - window + 1
+            anchor = values[start, column]
+            total, correction = 0.0, 0.0
+            valid = True
+            for row in range(start, end + 1):
+                value = values[row, column]
+                if not np.isfinite(value):
+                    valid = False
+                    break
+                offset = (value - anchor) - correction
+                updated = total + offset
+                correction = (updated - total) - offset
+                total = updated
+            if valid:
+                result[end, column] = anchor + total / window
+    return result
+
+
+@njit(cache=__name__ in {"均线因子", "ZXW因子.均线因子"})
+def _zxw_fixed_window_std(values, window):
+    """只依赖当前窗口的样本标准差，保持ddof=1和满窗资格。"""
+    means = _zxw_fixed_window_mean(values, window)
+    rows, columns = values.shape
+    result = np.full((rows, columns), np.nan)
+    for column in range(columns):
+        for end in range(window - 1, rows):
+            mean = means[end, column]
+            if not np.isfinite(mean):
+                continue
+            squared, correction = 0.0, 0.0
+            for row in range(end - window + 1, end + 1):
+                deviation = values[row, column] - mean
+                term = deviation * deviation - correction
+                updated = squared + term
+                correction = (updated - squared) - term
+                squared = updated
+            result[end, column] = np.sqrt(squared / (window - 1))
+    return result
 
 
 def _cross_down_price(price: pd.DataFrame, ma_line: pd.DataFrame) -> pd.DataFrame:
@@ -14,6 +63,25 @@ def _cross_down_price(price: pd.DataFrame, ma_line: pd.DataFrame) -> pd.DataFram
     prev_price = price.shift(1)
     prev_ma = ma_line.shift(1)
     return (price <= ma_line) & (prev_price > prev_ma)
+
+
+def _cross_down_ma_pair(C: pd.DataFrame, short: pd.DataFrame, long: pd.DataFrame,
+                        short_window: int, long_window: int) -> pd.DataFrame:
+    """交叉临界点用固定窗口精确求和，排除 rolling 起点的累计舍入差。"""
+    gap = short - long
+    tolerance = np.finfo(np.float64).eps * 8 * np.maximum(short.abs(), long.abs())
+    # 大部分观测仍走原向量化路径，仅机器精度附近的相等值局部复核。
+    rows, cols = np.where((gap.abs() <= tolerance).to_numpy())
+    values = C.to_numpy(dtype=float)
+    differences = gap.to_numpy(copy=True)
+    for row, col in zip(rows, cols):
+        s = values[max(0, row - short_window + 1):row + 1, col]
+        l = values[max(0, row - long_window + 1):row + 1, col]
+        s, l = s[np.isfinite(s)], l[np.isfinite(l)]
+        if len(s) and len(l):
+            differences[row, col] = math.fsum(s) / len(s) - math.fsum(l) / len(l)
+    stable = pd.DataFrame(differences, index=C.index, columns=C.columns)
+    return (stable <= 0) & (stable.shift(1) > 0)
 
 
 def build_moving_average_factor_bundle(
@@ -76,9 +144,8 @@ def build_moving_average_factor_bundle(
             continue
         if short_w not in ma_map or long_w not in ma_map:
             continue
-        signal_down = (ma_map[short_w] <= ma_map[long_w]) & (
-            ma_map[short_w].shift(1) > ma_map[long_w].shift(1)
-        )
+        signal_down = _cross_down_ma_pair(close_price, ma_map[short_w], ma_map[long_w],
+                                         short_w, long_w)
         ch_name_down = f"MA{short_w}下穿MA{long_w}"
         factor_dfs[eng_name_down] = signal_down.reindex(index=index, columns=columns).astype(float)
         factor_name_map[ch_name_down] = eng_name_down
@@ -97,11 +164,28 @@ def build_moving_average_factor_bundle(
 def build_ma_class_zxw_bundle(
     C: pd.DataFrame,
     selected_factors: Iterable[str] | None = None,
+    *,
+    compact_real_bars: bool = False,
 ) -> dict[str, Any]:
     """
     通达信「均线类」0～6、全套中间量与 MA13/20/21/30/34/60/120/180/250。
     MA/STD 满窗（min_periods=周期）；无效值落盘为 0。
     """
+    if compact_real_bars:
+        # 缺行情日期不占用该股窗口；真实坏行情由调用方资格检查拦截。
+        mask = C.notna().to_numpy()
+        counts = mask.sum(axis=0)
+        width = int(counts.max()) if len(counts) else 0
+        compact = np.full((width, len(C.columns)), np.nan)
+        rows, cols = np.where(mask)
+        positions = np.cumsum(mask, axis=0)[rows, cols] - 1
+        compact[positions, cols] = C.to_numpy(dtype=float)[rows, cols]
+        output = build_ma_class_zxw_bundle(pd.DataFrame(compact, columns=C.columns), selected_factors)
+        for name, frame in output["factor_dfs"].items():
+            restored = np.full(C.shape, np.nan)
+            restored[rows, cols] = frame.to_numpy(dtype=float)[positions, cols]
+            output["factor_dfs"][name] = pd.DataFrame(restored, index=C.index, columns=C.columns)
+        return output
     index, columns = C.index, C.columns
     C = C.reindex(index=index, columns=columns).astype(float)
     selected = (
@@ -111,10 +195,10 @@ def build_ma_class_zxw_bundle(
     )
 
     def _ma(n: int) -> pd.DataFrame:
-        return C.rolling(window=n, min_periods=n).mean()
+        return pd.DataFrame(_zxw_fixed_window_mean(C.to_numpy(dtype=float), n), index=index, columns=columns)
 
     def _std20(series: pd.DataFrame) -> pd.DataFrame:
-        return series.rolling(window=20, min_periods=20).std()
+        return pd.DataFrame(_zxw_fixed_window_std(series.to_numpy(dtype=float), 20), index=index, columns=columns)
 
     def _nanmin_df(*dfs: pd.DataFrame) -> pd.DataFrame:
         arr = np.stack([d.to_numpy(dtype=float) for d in dfs], axis=0)

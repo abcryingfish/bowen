@@ -1,0 +1,48 @@
+<section class="ep-panel glass-panel" aria-label="全市场E/P图表">
+    <header class="ep-panel-head">
+        <div>
+            <h2 class="ep-title">全市场 E/P 历史曲线</h2>
+            <span id="ep-period" class="ep-subtitle">正在读取本地 E/P 汇总</span>
+        </div>
+        <div class="ep-metrics" aria-live="polite">
+            <div class="ep-metric">
+                <span class="ep-metric-label">全市场 E/P</span>
+                <strong id="ep-latest" class="ep-metric-value">--</strong>
+            </div>
+            <div class="ep-metric">
+                <span class="ep-metric-label">有效利润市值覆盖</span>
+                <strong id="ep-coverage" class="ep-metric-value">--</strong>
+            </div>
+        </div>
+    </header>
+    <div class="ep-toolbar">
+        <div class="ep-range" role="group" aria-label="图表区间">
+            <button type="button" data-ep-range="1" class="is-active" aria-pressed="true">1年</button>
+            <button type="button" data-ep-range="3" aria-pressed="false">3年</button>
+            <button type="button" data-ep-range="5" aria-pressed="false">5年</button>
+            <button type="button" data-ep-range="all" aria-pressed="false">全部</button>
+        </div>
+        <button id="ep-refresh" class="ep-refresh" type="button" title="重新读取本地汇总">刷新</button>
+    </div>
+    <div class="ep-legend" aria-label="图例">
+        <span class="legend-item"><span class="legend-line" aria-hidden="true"></span>E/P（含亏损股） · 纵轴单位：%</span>
+    </div>
+    <div id="ep-chart" class="chart-mount">
+        <div class="chart-placeholder">等待加载 E/P 数据</div>
+    </div>
+    <div class="ep-lines" role="group" aria-label="自定义横线">
+        <div class="ep-quantile-settings" role="group" aria-label="历史分位横线设置">
+            <strong>历史分位自动计算</strong>
+            <label for="ep-upper-percentile">上尾百分位 <input id="ep-upper-percentile" type="number" min="0" max="100" step="0.1">%</label>
+            <label for="ep-lower-percentile">下尾百分位 <input id="ep-lower-percentile" type="number" min="0" max="100" step="0.1">%</label>
+            <label for="ep-quantile-years">回溯年数 <input id="ep-quantile-years" type="number" min="1" max="100" step="1">年</label>
+            <button id="ep-quantile-apply" class="ep-refresh" type="button" disabled>计算并应用</button>
+            <span id="ep-quantile-result" class="ep-quantile-result" aria-live="polite">可随时调整分位与回溯年数；设置自动保存。计算结果使用下方共用横线，可继续拖动或手动修改。</span>
+        </div>
+        <span>自定义横线</span>
+        <label for="ep-line-1">上尾区 <input id="ep-line-1" type="number" step="0.01" placeholder="例如 8" aria-describedby="ep-lines-hint">%</label>
+        <label for="ep-line-2">下尾区 <input id="ep-line-2" type="number" step="0.01" placeholder="例如 4" aria-describedby="ep-lines-hint">%</label>
+        <span id="ep-lines-hint" class="ep-lines-hint">单位：%（5 表示 5%）。填写后可上下拖动横线，数值同步更新；清空即移除，设置自动保存在当前浏览器，下次打开继续使用。最新 E/P 低于两条线的较小值或高于较大值时，左侧模型闪红提醒。</span>
+    </div>
+    <p class="ep-footnote">口径：当日有效沪深 A 股样本的归母净利润 TTM 合计 ÷ 总市值合计，包含亏损股。覆盖率仅衡量本地数据内部样本覆盖，不保证覆盖历史退市股，也不含北交所。E/P 为估值指标，不是买卖提示。</p>
+</section>

@@ -55,7 +55,7 @@ assert.match(
 );
 assert.match(
     source,
-    /const openingPreviousBar = Number\.isFinite\(prevClosePrice\)[\s\S]*\{ close: prevClosePrice \}[\s\S]*: null;/,
+    /const hasPrevClose = Number\.isFinite\(prevClosePrice\) && prevClosePrice > 0;\s*const openingPreviousBar = hasPrevClose\s*\? \{ close: prevClosePrice \}\s*: null;/,
     "日频双击弹窗第一分钟必须使用前收盘价",
 );
 

@@ -145,7 +145,7 @@ VIEW_SPECS: list[tuple[str, str, int]] = [
     ("equity", EQUITY_SUBDIR, RECENT_DAILY_PARTITIONS),
 ]
 
-# parquet 中主字段常为空，用 Insight 实际有值的列回填
+# parquet 中主字段常为空，用同义指标字段回填
 INDICATOR_VALUE_FALLBACKS: dict[str, list[str]] = {
     "equity_roe": ["net_roe"],
     "oper_revenue_yoy": ["inc_revenue_rate", "inc_revenue"],

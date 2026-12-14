@@ -141,6 +141,7 @@ function resolveApiBaseUrl() {
     const headerTabsContainer = document.getElementById("header-tabs-container");
 
     let currentCode = codeInput ? codeInput.value.trim().toUpperCase() : "";
+    window.getDisplayedStockCode = () => currentCode;
     let clearCodeInputOnNextEdit = false;
     let codeSuggestTimer = null;
     let codeSuggestItems = [];

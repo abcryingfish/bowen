@@ -62,7 +62,7 @@ SECTOR_AGGREGATE_STATE_CACHE_PATH = Path(
         r"D:\database\signal_daily\_state\sector_aggregate_latest_state.parquet",
     )
 )
-SECTOR_AGGREGATE_STATE_ALGORITHM_VERSION = "sector_aggregate_raw_v1"
+SECTOR_AGGREGATE_STATE_ALGORITHM_VERSION = "sector_aggregate_raw_v5_ttm_asof_20261118"
 SECTOR_AGGREGATE_STATE_TAIL_DAYS = max(
     _INDUSTRY_PB_PERCENTILE_WINDOW_3Y,
     _INDUSTRY_PB_PERCENTILE_WINDOW_5Y,
@@ -138,6 +138,40 @@ def _industry_event_start(start_date: pd.Timestamp, *, want_profit: bool) -> pd.
     """返回估值事件读取起点；利润需覆盖上年同期及公告延迟。"""
     start = pd.Timestamp(start_date).floor("D")
     return start - pd.Timedelta(days=550) if want_profit else start
+
+
+def _income_available_at_sql(valuation_glob: str) -> tuple[str, bool]:
+    """利润输入的可得下界；仅日期时，首个晚于公告日的真实观察日才能使用。
+
+    可选的income_available_at须为已核验的北京时间可得时刻（兼顾披露与实际可得），
+    同时有income_available_at_verified=True及非空income_available_at_source。
+    updated_at、午夜日期或未经核验的任意时分秒不能冒充历史可得证据。
+    所有日期仍由主生成器传入真实交易日，不在这里用工作日猜测休市日。
+    """
+    with duckdb.connect(database=":memory:") as con:
+        names = set(con.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?, union_by_name=true)",
+            [valuation_glob],
+        ).df()["column_name"])
+    # TTM的依赖报告可能晚于当前报告被更正；不能只看当前报告最初的公告日。
+    announce_date = "CAST(v.income_announce_date AS DATE)"
+    if "income_ttm_asof_date" in names:
+        announce_date = f"GREATEST({announce_date}, CAST(v.income_ttm_asof_date AS DATE))"
+    fallback = f"{announce_date} + INTERVAL '1 day'"
+    required = {"income_available_at", "income_available_at_verified", "income_available_at_source"}
+    has_verified_columns = required.issubset(names)
+    if has_verified_columns:
+        # 执行连接显式设为Asia/Shanghai；有时区值转为北京时间，无时区值按契约解释。
+        verified_time = "timezone('Asia/Shanghai', TRY_CAST(v.income_available_at AS TIMESTAMPTZ))"
+        available = (
+            "CASE WHEN TRY_CAST(v.income_available_at_verified AS BOOLEAN) IS TRUE "
+            "AND NULLIF(TRIM(CAST(v.income_available_at_source AS VARCHAR)), '') IS NOT NULL "
+            f"AND {verified_time} >= {announce_date} "
+            f"THEN {verified_time} ELSE {fallback} END"
+        )
+    else:
+        available = fallback
+    return f"GREATEST(CAST(v.time AS DATE), {available}) AS income_available_at", has_verified_columns
 
 
 def _as_float_frame(value: pd.DataFrame, index: pd.Index, columns: pd.Index) -> pd.DataFrame:
@@ -433,8 +467,9 @@ def _build_industry_factor_bundle_chunked(
     valuation_glob: str,
     requested_factors: set[str],
     valuation_start_override: pd.Timestamp | None = None,
+    income_timing_sql: str | None = None,
 ) -> dict[str, object]:
-    """按年度查询估值并只保留板块日度聚合结果，避免多年明细同时驻留内存。"""
+    """按年度准备逐股观测，再逐日有序聚合，限制排序聚合同时持有的分组数量。"""
     want_pb_mcap = bool(requested_factors & {"industry_pb_percentile_3y_mcap", "industry_pb_percentile_mcap"})
     want_pb_median = bool(requested_factors & {"industry_pb_percentile_3y_median", "industry_pb_percentile_median"})
     want_profit_mcap = "industry_profit_yoy_mcap" in requested_factors
@@ -464,42 +499,43 @@ def _build_industry_factor_bundle_chunked(
         valuation_columns.extend([
             "CAST(v.income_report_date AS DATE) AS report_date",
             "TRY_CAST(v.net_profit_parent_ttm AS DOUBLE) AS profit_ttm",
+            income_timing_sql or _income_available_at_sql(valuation_glob)[0],
         ])
-    daily_columns = ["md.sector_code", "md.trade_date"]
+    daily_columns = ["md.trade_date", "md.stock_code"]
     if want_pb_mcap or want_pb_median:
         daily_columns.append("v.pb")
     if want_pb_mcap:
         daily_columns.append("v.market_cap")
     if want_profit:
-        daily_columns.extend(["v.profit_ttm", "p.profit_ttm AS previous_profit_ttm"])
+        daily_columns.extend(["f.profit_ttm", "p.profit_ttm AS previous_profit_ttm"])
     if want_profit_mcap:
         daily_columns.extend([
             "v.previous_market_cap",
-            "CASE WHEN p.profit_ttm IS NOT NULL AND v.profit_ttm IS NOT NULL "
-            "AND ABS(v.profit_ttm) + ABS(p.profit_ttm) <> 0 "
-            "THEN 2.0 * (v.profit_ttm - p.profit_ttm) / "
-            "(ABS(v.profit_ttm) + ABS(p.profit_ttm)) ELSE NULL END AS profit_improvement_symmetric",
+            "CASE WHEN p.profit_ttm IS NOT NULL AND f.profit_ttm IS NOT NULL "
+            "AND ABS(f.profit_ttm) + ABS(p.profit_ttm) <> 0 "
+            "THEN 2.0 * (f.profit_ttm - p.profit_ttm) / "
+            "(ABS(f.profit_ttm) + ABS(p.profit_ttm)) ELSE NULL END AS profit_improvement_symmetric",
         ])
     if want_profit_median:
         daily_columns.append(
             "CASE WHEN p.profit_ttm IS NOT NULL AND p.profit_ttm <> 0 "
-            "AND v.profit_ttm IS NOT NULL THEN (v.profit_ttm - p.profit_ttm) "
+            "AND f.profit_ttm IS NOT NULL THEN (f.profit_ttm - p.profit_ttm) "
             "/ ABS(p.profit_ttm) ELSE NULL END AS profit_improvement"
         )
     aggregate_columns: list[str] = []
     if want_pb_mcap:
         aggregate_columns.append(
-            "SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap END) "
-            "/ NULLIF(SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap / pb END), 0) AS pb_mcap"
+            "SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap END ORDER BY stock_code) "
+            "/ NULLIF(SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap / pb END ORDER BY stock_code), 0) AS pb_mcap"
         )
     if want_pb_median:
         aggregate_columns.append("MEDIAN(CASE WHEN pb > 0 THEN pb END) AS pb_median")
     if want_profit_mcap:
         aggregate_columns.append(
             "SUM(CASE WHEN previous_market_cap > 0 AND profit_improvement_symmetric IS NOT NULL "
-            "THEN previous_market_cap * profit_improvement_symmetric END) / NULLIF("
+            "THEN previous_market_cap * profit_improvement_symmetric END ORDER BY stock_code) / NULLIF("
             "SUM(CASE WHEN previous_market_cap > 0 AND profit_improvement_symmetric IS NOT NULL "
-            "THEN previous_market_cap END), 0) AS profit_improvement_mcap"
+            "THEN previous_market_cap END ORDER BY stock_code), 0) AS profit_improvement_mcap"
         )
     if want_profit_median:
         aggregate_columns.append("MEDIAN(profit_improvement) AS profit_improvement_median")
@@ -520,22 +556,45 @@ def _build_industry_factor_bundle_chunked(
         event_start = _industry_event_start(cursor, want_profit=want_profit)
         if valuation_start_override is not None:
             event_start = min(event_start, pd.Timestamp(valuation_start_override).floor("D"))
+        # 查询预算外保留每股最后两条真实估值：一条供ASOF，另一条供上一观测市值。
+        # 财报事件仍读取完整可得历史，不能随年度分块或热启动点改变。
         ctes = [f"""
-            valuation AS (
+            valuation_history AS (
                 SELECT {', '.join(valuation_columns)}
                 FROM read_parquet('{valuation_glob}', union_by_name=true) v
                 INNER JOIN (SELECT DISTINCT stock_code FROM industry_members) requested_stocks
                   ON UPPER(TRIM(CAST(v.htsc_code AS VARCHAR))) = requested_stocks.stock_code
-                WHERE CAST(v.time AS DATE) >= DATE '{event_start.date()}'
-                  AND CAST(v.time AS DATE) <= DATE '{chunk_end.date()}'
+                WHERE CAST(v.time AS DATE) <= DATE '{chunk_end.date()}'
                   AND CAST(v.income_announce_date AS DATE) <= CAST(v.time AS DATE)
+            ),
+            valuation AS (
+                SELECT * FROM valuation_history WHERE trade_date >= DATE '{event_start.date()}'
+                UNION ALL
+                SELECT * FROM valuation_history WHERE trade_date < DATE '{event_start.date()}'
+                QUALIFY ROW_NUMBER() OVER(PARTITION BY stock_code ORDER BY trade_date DESC) <= 2
             )
         """]
         if want_profit:
-            ctes.append("""
+            ctes.append(f"""
+            income_current AS (
+                SELECT stock_code, report_date, trade_date, profit_ttm, income_available_at
+                FROM valuation
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY stock_code, income_available_at
+                    ORDER BY trade_date DESC, report_date DESC
+                ) = 1
+            ),
             events AS (
-                SELECT stock_code, report_date, MAX(profit_ttm) AS profit_ttm
-                FROM valuation WHERE report_date IS NOT NULL GROUP BY stock_code, report_date
+                SELECT stock_code, report_date, trade_date, profit_ttm, income_available_at
+                FROM valuation_history
+                WHERE report_date IN (
+                      SELECT DISTINCT report_date - INTERVAL '1 year' FROM valuation
+                      WHERE report_date IS NOT NULL
+                  )
+                QUALIFY ROW_NUMBER() OVER (
+                    PARTITION BY stock_code, report_date, income_available_at
+                    ORDER BY trade_date DESC
+                ) = 1
             )
             """)
         if want_profit_mcap:
@@ -547,13 +606,16 @@ def _build_industry_factor_bundle_chunked(
             """)
         ctes.append("""
         member_dates AS (
-            SELECT d.trade_date, m.sector_code, m.stock_code
-            FROM requested_dates d CROSS JOIN industry_members m
+            SELECT d.trade_date, m.stock_code
+            FROM requested_dates d CROSS JOIN (SELECT DISTINCT stock_code FROM industry_members) m
         )
         """)
         previous_profit_join = """
-            LEFT JOIN events p ON p.stock_code = v.stock_code
-             AND p.report_date = v.report_date - INTERVAL '1 year'
+            ASOF LEFT JOIN income_current f ON f.stock_code = md.stock_code
+             AND CAST(md.trade_date AS TIMESTAMP) + INTERVAL '15 hours' >= f.income_available_at
+            ASOF LEFT JOIN events p ON p.stock_code = v.stock_code
+             AND p.report_date = f.report_date - INTERVAL '1 year'
+             AND CAST(md.trade_date AS TIMESTAMP) + INTERVAL '15 hours' >= p.income_available_at
         """ if want_profit else ""
         daily_source = "valuation_with_market_cap_lag" if want_profit_mcap else "valuation"
         ctes.append(f"""
@@ -566,14 +628,26 @@ def _build_industry_factor_bundle_chunked(
             WHERE v.stock_code IS NOT NULL
         )
         """)
-        conn = duckdb.connect(database=":memory:")
+        conn = duckdb.connect(database=":memory:", config={"threads": 1, "memory_limit": "2GB"})
         try:
+            conn.execute("SET TimeZone='Asia/Shanghai'")
             conn.register("industry_members", members)
             conn.register("requested_dates", requested_dates)
-            aggregated = conn.execute(
-                f"WITH {', '.join(ctes)} SELECT sector_code, trade_date, {', '.join(aggregate_columns)} "
-                "FROM daily GROUP BY sector_code, trade_date ORDER BY trade_date, sector_code"
-            ).df()
+            # 个股观测与板块无关，先物化并释放ASOF临时结构，再展开同花顺成分。
+            # ORDER BY stock_code保持原求和顺序；逐日分组不改变任何日期的值或窗口。
+            conn.execute(f"CREATE TEMP TABLE daily_stock AS WITH {', '.join(ctes)} SELECT * FROM daily")
+            daily_parts = []
+            for trade_day in requested_dates["trade_date"]:
+                daily_part = conn.execute(
+                    f"SELECT m.sector_code, d.trade_date, {', '.join(aggregate_columns)} "
+                    "FROM daily_stock d INNER JOIN industry_members m USING (stock_code) "
+                    "WHERE d.trade_date = ? GROUP BY m.sector_code, d.trade_date "
+                    "ORDER BY d.trade_date, m.sector_code",
+                    [pd.Timestamp(trade_day)],
+                ).df()
+                if not daily_part.empty:
+                    daily_parts.append(daily_part)
+            aggregated = pd.concat(daily_parts, ignore_index=True) if daily_parts else pd.DataFrame()
         finally:
             conn.close()
         if not aggregated.empty:
@@ -749,7 +823,9 @@ def build_industry_factor_bundle(
 ) -> dict[str, object]:
     """按当前行业快照聚合行业 PB 和净利润改善率因子。
 
-    行业成员固定使用快照中的 eligible 成分；财务数据按公告日点时过滤。
+    行业成员固定使用快照中的 eligible 成分；利润输入按已核验可得时刻过滤，
+    仅公告日期的记录从下一实际交易日开始使用。日线观察截止为北京时间15:00。
+    PB和市值权重仍使用原估值链路，不能因延迟利润而一起延迟市场价格。
     valid_bar 仅为兼容统一 bundle 接口保留，不改变财务合成范围。成分股当日缺少
     估值记录时，使用截至当日最近一条有效记录，且不会从未来日期反向填充。
     DuckDB 负责读取、连接和横截面聚合，Pandas 只负责透视和滚动分位。
@@ -785,10 +861,20 @@ def build_industry_factor_bundle(
     if not requested_factors:
         return {"factor_dfs": {}, "factor_name_map": {}}
 
+    # 证据扩展列可能被增补/修订；在没有持久化证据指纹契约前，不能沿用或覆盖
+    # 仅日期口径的共享缓存。该路径可隔离计算，输出明确标注缓存未续算/未提交。
+    income_timing_sql, has_verified_timing_columns = (
+        _income_available_at_sql(valuation_glob)
+        if requested_factors & {"industry_profit_yoy_mcap", "industry_profit_yoy_median"}
+        else (None, False)
+    )
+    persist_state = not has_verified_timing_columns
+    if not persist_state:
+        discard_pending_sector_aggregate_state(state_cache_path)
     # 多年历史窗口按年度分段，避免一次性物化全部估值明细；关闭开关
     # 仅用于回归对照，不作为日常运行路径。
     cached_state, cache_valid = _load_sector_aggregate_state_with_status(state_cache_path)
-    cache_valid = cache_valid and _sector_state_can_continue(cached_state, snapshot=snapshot)
+    cache_valid = cache_valid and persist_state and _sector_state_can_continue(cached_state, snapshot=snapshot)
     cache_min_date = (
         pd.Timestamp(cached_state["trade_date"].min()).floor("D") if cache_valid else None
     )
@@ -820,7 +906,7 @@ def build_industry_factor_bundle(
         )
         return result
 
-    if len(compute_index) > 366 and str(os.environ.get("ZXW_SECTOR_AGG_CHUNKED", "1")).strip() != "0":
+    if len(compute_index) > 1 and str(os.environ.get("ZXW_SECTOR_AGG_CHUNKED", "1")).strip() != "0":
         result = _build_industry_factor_bundle_chunked(
             index=compute_index,
             requested_codes=requested_codes,
@@ -828,6 +914,7 @@ def build_industry_factor_bundle(
             valuation_glob=valuation_glob,
             requested_factors=requested_factors,
             valuation_start_override=valuation_start_override,
+            income_timing_sql=income_timing_sql,
         )
         raw_frame = result.get("aggregate_frame", pd.DataFrame())
         if cache_valid and not cached_state.empty:
@@ -846,11 +933,14 @@ def build_industry_factor_bundle(
             index=index,
             requested_factors=requested_factors,
         )
-        queue_sector_aggregate_state(
-            result.get("aggregate_frame", pd.DataFrame()),
-            snapshot_path=snapshot,
-            state_path=state_cache_path,
-        )
+        if persist_state:
+            queue_sector_aggregate_state(
+                result.get("aggregate_frame", pd.DataFrame()),
+                snapshot_path=snapshot,
+                state_path=state_cache_path,
+            )
+        else:
+            output["state_cache_status"] = "verified_timing_evidence_requires_isolated_state"
         return output
     else:
         result = None
@@ -885,8 +975,7 @@ def build_industry_factor_bundle(
     if valuation_start_override is not None:
         event_start = min(event_start, pd.Timestamp(valuation_start_override).floor("D"))
 
-    # 只读取目标因子真正需要的估值列；公告日条件仍使用真实 income_announce_date，
-    # 不因按需分支改变原有点时口径。
+    # 利润可得时间和市场价格分别对齐，避免整行延迟使市值权重失真。
     valuation_columns = [
         "UPPER(TRIM(CAST(v.htsc_code AS VARCHAR))) AS stock_code",
         "CAST(v.time AS DATE) AS trade_date",
@@ -899,24 +988,25 @@ def build_industry_factor_bundle(
         valuation_columns.extend([
             "CAST(v.income_report_date AS DATE) AS report_date",
             "TRY_CAST(v.net_profit_parent_ttm AS DOUBLE) AS profit_ttm",
+            income_timing_sql,
         ])
 
-    daily_columns = ["md.sector_code", "md.trade_date"]
+    daily_columns = ["md.sector_code", "md.trade_date", "md.stock_code"]
     if want_pb_mcap or want_pb_median:
         daily_columns.append("v.pb")
     if want_pb_mcap:
         daily_columns.append("v.market_cap")
     if want_profit:
-        daily_columns.extend(["v.profit_ttm", "p.profit_ttm AS previous_profit_ttm"])
+        daily_columns.extend(["f.profit_ttm", "p.profit_ttm AS previous_profit_ttm"])
     if want_profit_mcap:
         daily_columns.extend([
             "v.previous_market_cap",
             """CASE
                 WHEN p.profit_ttm IS NOT NULL
-                 AND v.profit_ttm IS NOT NULL
-                 AND ABS(v.profit_ttm) + ABS(p.profit_ttm) <> 0
-                THEN 2.0 * (v.profit_ttm - p.profit_ttm)
-                     / (ABS(v.profit_ttm) + ABS(p.profit_ttm))
+                 AND f.profit_ttm IS NOT NULL
+                 AND ABS(f.profit_ttm) + ABS(p.profit_ttm) <> 0
+                THEN 2.0 * (f.profit_ttm - p.profit_ttm)
+                     / (ABS(f.profit_ttm) + ABS(p.profit_ttm))
                 ELSE NULL
             END AS profit_improvement_symmetric""",
         ])
@@ -927,8 +1017,8 @@ def build_industry_factor_bundle(
             """CASE
                 WHEN p.profit_ttm IS NOT NULL
                  AND p.profit_ttm <> 0
-                 AND v.profit_ttm IS NOT NULL
-                THEN (v.profit_ttm - p.profit_ttm) / ABS(p.profit_ttm)
+                 AND f.profit_ttm IS NOT NULL
+                THEN (f.profit_ttm - p.profit_ttm) / ABS(p.profit_ttm)
                 ELSE NULL
             END AS profit_improvement"""
         )
@@ -937,8 +1027,8 @@ def build_industry_factor_bundle(
     if want_pb_mcap:
         # 板块整体PB = 有效成分总市值 / 正净资产合计，保留原整体法口径。
         aggregate_columns.append(
-            """SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap END)
-                / NULLIF(SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap / pb END), 0) AS pb_mcap"""
+            """SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap END ORDER BY stock_code)
+                / NULLIF(SUM(CASE WHEN pb > 0 AND market_cap > 0 THEN market_cap / pb END ORDER BY stock_code), 0) AS pb_mcap"""
         )
     if want_pb_median:
         aggregate_columns.append("MEDIAN(CASE WHEN pb > 0 THEN pb END) AS pb_median")
@@ -949,11 +1039,11 @@ def build_industry_factor_bundle(
             """SUM(CASE
                     WHEN previous_market_cap > 0 AND profit_improvement_symmetric IS NOT NULL
                     THEN previous_market_cap * profit_improvement_symmetric
-                END) / NULLIF(
+                END ORDER BY stock_code) / NULLIF(
                 SUM(CASE
                     WHEN previous_market_cap > 0 AND profit_improvement_symmetric IS NOT NULL
                     THEN previous_market_cap
-                END),
+                END ORDER BY stock_code),
                 0
             ) AS profit_improvement_mcap"""
         )
@@ -961,7 +1051,7 @@ def build_industry_factor_bundle(
         aggregate_columns.append("MEDIAN(profit_improvement) AS profit_improvement_median")
 
     ctes = [f"""
-        valuation AS (
+        valuation_history AS (
             SELECT
                 {', '.join(valuation_columns)}
             FROM read_parquet('{valuation_glob}', union_by_name=true) v
@@ -970,18 +1060,39 @@ def build_industry_factor_bundle(
                 FROM industry_members
             ) requested_stocks
               ON UPPER(TRIM(CAST(v.htsc_code AS VARCHAR))) = requested_stocks.stock_code
-            WHERE CAST(v.time AS DATE) >= DATE '{event_start.date()}'
-              AND CAST(v.time AS DATE) <= DATE '{end_date.date()}'
+            WHERE CAST(v.time AS DATE) <= DATE '{end_date.date()}'
               AND CAST(v.income_announce_date AS DATE) <= CAST(v.time AS DATE)
+        ),
+        valuation AS (
+            SELECT * FROM valuation_history WHERE trade_date >= DATE '{event_start.date()}'
+            UNION ALL
+            SELECT * FROM valuation_history WHERE trade_date < DATE '{event_start.date()}'
+            QUALIFY ROW_NUMBER() OVER(PARTITION BY stock_code ORDER BY trade_date DESC) <= 2
         )
     """]
     if want_profit:
-        ctes.append("""
-        events AS (
-            SELECT stock_code, report_date, MAX(profit_ttm) AS profit_ttm
+        # 上年同期财报按观察日可得的最后一条匹配；不能跨整段取MAX，
+        # 也不能让550个自然日的行情查询预算截掉仍需使用的历史财报。
+        ctes.append(f"""
+        income_current AS (
+            SELECT stock_code, report_date, trade_date, profit_ttm, income_available_at
             FROM valuation
-            WHERE report_date IS NOT NULL
-            GROUP BY stock_code, report_date
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY stock_code, income_available_at
+                ORDER BY trade_date DESC, report_date DESC
+            ) = 1
+        ),
+        events AS (
+            SELECT stock_code, report_date, trade_date, profit_ttm, income_available_at
+            FROM valuation_history
+            WHERE report_date IN (
+                  SELECT DISTINCT report_date - INTERVAL '1 year' FROM valuation
+                  WHERE report_date IS NOT NULL
+              )
+            QUALIFY ROW_NUMBER() OVER (
+                PARTITION BY stock_code, report_date, income_available_at
+                ORDER BY trade_date DESC
+            ) = 1
         )
         """)
     if want_profit_mcap:
@@ -1005,9 +1116,13 @@ def build_industry_factor_bundle(
     """)
 
     previous_profit_join = """
-            LEFT JOIN events p
+            ASOF LEFT JOIN income_current f
+              ON f.stock_code = md.stock_code
+             AND CAST(md.trade_date AS TIMESTAMP) + INTERVAL '15 hours' >= f.income_available_at
+            ASOF LEFT JOIN events p
               ON p.stock_code = v.stock_code
-             AND p.report_date = v.report_date - INTERVAL '1 year'
+             AND p.report_date = f.report_date - INTERVAL '1 year'
+             AND CAST(md.trade_date AS TIMESTAMP) + INTERVAL '15 hours' >= p.income_available_at
     """ if want_profit else ""
     daily_source = "valuation_with_market_cap_lag" if want_profit_mcap else "valuation"
     ctes.append(f"""
@@ -1025,6 +1140,7 @@ def build_industry_factor_bundle(
 
     conn = duckdb.connect(database=":memory:")
     try:
+        conn.execute("SET TimeZone='Asia/Shanghai'")
         conn.register("industry_members", members)
         conn.register("requested_dates", requested_dates)
         sql = f"""
@@ -1058,11 +1174,14 @@ def build_industry_factor_bundle(
         index=index,
         requested_factors=requested_factors,
     )
-    queue_sector_aggregate_state(
-        computed_aggregated,
-        snapshot_path=snapshot,
-        state_path=state_cache_path,
-    )
+    if persist_state:
+        queue_sector_aggregate_state(
+            computed_aggregated,
+            snapshot_path=snapshot,
+            state_path=state_cache_path,
+        )
+    else:
+        output["state_cache_status"] = "verified_timing_evidence_requires_isolated_state"
     return output
 
 
@@ -1072,4 +1191,5 @@ def get_factor_lookback_config() -> dict[str, Any]:
         "bundle_id": BUNDLE_ID,
         "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
         "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "factor_lookback_bars": {"momentum_252d": 253, "pure_momentum_252d": 253},
     }

@@ -268,6 +268,9 @@ def test_invalid_premarket_state_cannot_start(tmp_path, problem):
 
 def test_freshness_rejects_previous_day_stale_future_and_invalid_prices():
     current = quote()
+    boundary = quote(ts=(NOW - timedelta(seconds=180)).isoformat(sep=' '))
+    expired = quote(ts=(NOW - timedelta(seconds=181)).isoformat(sep=' '))
+    assert web.fresh_quotes([boundary, expired], NOW) == [boundary]
     assert web.fresh_quotes([current, quote(ts='2026-09-23 15:00:00'),
                              quote(ts='2026-09-24 09:00:00'), quote(ts='2026-09-24 10:00:00'),
                              quote(price=float('nan')), quote(price=0), quote(ts='invalid')], NOW) == [current]
@@ -326,6 +329,84 @@ def test_dedup_keeps_first_price_and_separates_days(tmp_path):
     today = tmp_path / '每日信号log' / '每日信号_2026-09-25.log'
     assert json.loads(today.read_text(encoding='utf-8'))['last_price'] == 12
     assert len(list(today.parent.glob('*.log'))) == 2
+
+
+def test_repeated_hit_updates_latest_time_without_changing_first_hit_or_log(tmp_path):
+    board = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path / 'logs')
+    first = {**hit(), 'signal_time': f'{DAY} 09:40:00'}
+    board._save_hits([first, {**hit(code='000002.SZ'), 'signal_time': f'{DAY} 09:50:00'}])
+    assert board.snapshot()['stocks'][0]['htsc_code'] == '000002.SZ'
+    log = tmp_path / 'logs' / f'每日信号_{DAY}.log'
+    log_before = (log.read_bytes(), log.stat().st_mtime_ns)
+    repeated = {**hit(price=12), 'signal_time': f'{DAY} 10:00:00'}
+    board._save_hits([repeated])
+    stocks = board.snapshot()['stocks']
+    assert stocks[0]['htsc_code'] == '000001.SZ'
+    assert stocks[0]['last_signal_time'] == f'{DAY} 10:00:00'
+    assert stocks[0]['first_time'] == first['signal_time']
+    assert stocks[0]['first_price'] == first['last_price']
+    assert stocks[0]['signals'] == [dict(key='total_buy_signal', name='次买入信号',
+                                        first_time=first['signal_time'], last_time=repeated['signal_time'])]
+    # 信号消失不推进时间；恢复命中继续更新，不覆盖最初价格或重复写首次日志。
+    board._save_hits([{**repeated, 'signal_time': f'{DAY} 10:05:00', 'signal_value': 0}])
+    assert board.snapshot()['stocks'] == stocks
+    board._save_hits([{**repeated, 'signal_time': f'{DAY} 10:10:00'}])
+    after = board.snapshot()['stocks']
+    assert after[0]['last_signal_time'] == f'{DAY} 10:10:00'
+    board._save_hits([first, repeated, {**repeated, 'signal_time': f'{DAY} 10:10:00'}])
+    assert board.snapshot()['stocks'] == after  # 旧事件/相同时刻不能使最近时间倒退。
+    assert (log.read_bytes(), log.stat().st_mtime_ns) == log_before
+    reopened = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path / 'logs')
+    assert reopened.snapshot()['stocks'] == after
+    with closing(sqlite3.connect(board.hits_db)) as conn:
+        assert conn.execute('SELECT COUNT(*) FROM first_hits').fetchone()[0] == 2
+        assert conn.execute('SELECT COUNT(*) FROM latest_hits').fetchone()[0] == 2
+
+
+def test_legacy_hits_remain_readable_and_repeat_upgrades_only_latest_time(tmp_path):
+    board = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path / 'logs')
+    board.hits_db.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(board.hits_db)) as conn:
+        conn.execute('CREATE TABLE first_hits (trading_day TEXT, htsc_code TEXT, signal_name TEXT, '
+                     'signal_time TEXT, source_tick_ts TEXT, last_price REAL, '
+                     'PRIMARY KEY(trading_day,htsc_code,signal_name))')
+        conn.executemany('INSERT INTO first_hits VALUES(?,?,?,?,?,?)', [
+            (DAY, code, 'total_buy_signal', f'{DAY} 09:40:00', f'{DAY} 09:40:00', 10)
+            for code in ['000001.SZ', '000002.SZ']
+        ])
+        conn.commit()
+    legacy = board.snapshot()['stocks']
+    assert all(stock['last_signal_time'] == f'{DAY} 09:40:00' for stock in legacy)
+    board._sync_daily_signal_log()
+    log = tmp_path / 'logs' / f'每日信号_{DAY}.log'
+    log_before = log.read_bytes()
+    # 读取旧库不能产生迁移写盘；首次真实命中时才创建最近命中表。
+    with closing(sqlite3.connect(board.hits_db)) as conn:
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name='latest_hits'").fetchone() is None
+    board._save_hits([{**hit(price=20), 'signal_time': f'{DAY} 10:00:00'}])
+    updated = board.snapshot()['stocks']
+    assert updated[0]['htsc_code'] == '000001.SZ'
+    assert updated[0]['last_signal_time'] == f'{DAY} 10:00:00'
+    assert updated[0]['first_time'] == f'{DAY} 09:40:00' and updated[0]['first_price'] == 10
+    assert updated[1]['last_signal_time'] == f'{DAY} 09:40:00'
+    assert log.read_bytes() == log_before
+
+
+def test_latest_hit_aggregates_signals_and_keeps_trading_days_separate(tmp_path):
+    current = [NOW]
+    board = web.SignalBoard(tmp_path, clock=lambda: current[0], signal_log_dir=tmp_path / 'logs')
+    board._save_hits([hit(), {**hit(signal='sell_factor_1_5_120'), 'signal_time': f'{DAY} 09:45:00'}])
+    board._save_hits([{**hit(), 'signal_time': f'{DAY} 10:00:00'}])
+    first_day = board.snapshot()['stocks']
+    assert first_day[0]['last_signal_time'] == f'{DAY} 10:00:00'
+    assert {s['key']: s['last_time'] for s in first_day[0]['signals']} == {
+        'total_buy_signal': f'{DAY} 10:00:00', 'sell_factor_1_5_120': f'{DAY} 09:45:00'
+    }
+    current[0] += timedelta(days=1)
+    assert board.snapshot()['stocks'] == []
+    board._save_hits([{**hit(price=12), 'signal_time': '2026-09-25 09:31:00'}])
+    assert board.snapshot()['stocks'][0]['last_signal_time'] == '2026-09-25 09:31:00'
+    assert board.snapshot(DAY)['stocks'] == first_day
 
 
 def test_daily_log_recovers_after_restart_and_keeps_all_signal_types(tmp_path):
@@ -450,7 +531,8 @@ def test_http_page_toggle_and_origin_protection(tmp_path):
 def test_real_engine_calculation_writes_only_isolated_hits(tmp_path):
     # 使用真实三因子引擎及其五日强底尾部，验证页面接收到的不是模拟协议。
     import numpy as np
-    from realtime_factor_core import CodeRuntimeState, save_runtime_states
+    import pandas as pd
+    from realtime_factor_core import CodeRuntimeState, RealtimeFactorEngine, save_runtime_states
     state = CodeRuntimeState(
         htsc_code='000001.SZ', state_date='2026-09-23', history_dates=['2026-09-23'],
         open_history=np.array([10.]), high_history=np.array([11.]), low_history=np.array([9.]),
@@ -459,6 +541,15 @@ def test_real_engine_calculation_writes_only_isolated_hits(tmp_path):
     )
     state_db = tmp_path / 'realtime_factor_state' / 'factor_state.sqlite'
     save_runtime_states(state_db, [state], trading_day=DAY)
+    # 隔离历史样本提供可核实的无事件来源，不调用当天实盘认证。
+    raw_dir = tmp_path / 'stock_adj_daily_raw/year=2026/month=09'
+    raw_dir.mkdir(parents=True)
+    pd.DataFrame({'htsc_code': pd.Series(dtype=str), 'time': pd.Series(dtype='datetime64[ns]'),
+                  'dr': pd.Series(dtype=float)}).to_parquet(raw_dir / 'merged.parquet')
+    segments = tmp_path / 'stock_adj_daily/adj_factor_segments.parquet'
+    segments.parent.mkdir()
+    pd.DataFrame({'htsc_code': pd.Series(dtype=str), 'begin_date': pd.Series(dtype='datetime64[ns]'),
+                  'xdy': pd.Series(dtype=float)}).to_parquet(segments)
     market = tmp_path / 'temp_today_data' / f'market_cache_{DAY}.sqlite'
     market.parent.mkdir()
     with closing(sqlite3.connect(market)) as conn:
@@ -468,7 +559,9 @@ def test_real_engine_calculation_writes_only_isolated_hits(tmp_path):
         conn.commit()
     before_state, before_market = state_db.read_bytes(), market.read_bytes()
     board = web.SignalBoard(tmp_path, clock=lambda: NOW, interval=.02,
-                            signal_log_dir=tmp_path / '每日信号log', market_writer_factory=FakeWriter)
+                            signal_log_dir=tmp_path / '每日信号log', market_writer_factory=FakeWriter,
+                            engine_factory=lambda path: RealtimeFactorEngine.from_state_db(
+                                path, adjustment_mode='historical_reconstruction', adjustment_data_root=tmp_path))
     try:
         board.start_market()
         wait_for(lambda: board.snapshot()['market_ready'])
@@ -481,6 +574,27 @@ def test_real_engine_calculation_writes_only_isolated_hits(tmp_path):
         assert state_db.read_bytes() == before_state and market.read_bytes() == before_market
     finally:
         shutdown(board)
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+def test_bulk_hit_read_preserves_binary_prices_and_order(tmp_path, legacy):
+    import math
+    import random
+    board = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path / 'logs')
+    rng = random.Random(19)
+    prices = [31.78, 28.29, 10.97, 69.82000000000001, None, 0., 5e-324,
+              1.7976931348623157e308, -31.78]
+    prices += [math.ldexp(rng.random(), rng.randrange(-1070, 1023)) for _ in range(200)]
+    board._save_hits([hit(code=f'{i:06d}.SZ', price=price) for i, price in enumerate(prices)])
+    if legacy:
+        with closing(sqlite3.connect(board.hits_db)) as conn:
+            conn.execute('DROP TABLE latest_hits')
+            conn.commit()
+    rows = board._read_hits()
+    assert len(rows) == len(prices)
+    assert [r['htsc_code'] for r in rows] == [f'{i:06d}.SZ' for i in reversed(range(len(prices)))]
+    assert {r['htsc_code']: r['first_price'] for r in rows} == {f'{i:06d}.SZ': p for i, p in enumerate(prices)}
+    assert board._read_hits('2026-09-23') == []
 
 
 def test_two_switches_require_collection_and_stop_independently(tmp_path):

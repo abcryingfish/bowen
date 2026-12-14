@@ -3,6 +3,7 @@
 """顺序执行多个数据更新脚本的合并入口。
 
 默认顺序：
+0. 证券列表与分类（只更新元数据）
 1. 股票日频数据
 2. 指数日频数据
 3. 同花顺板块、成分股及一级指数日频数据
@@ -19,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
@@ -72,7 +74,14 @@ STAGES: tuple[Stage, ...] = (
     Stage("ths_index_mins", "同花顺板块分钟级数据", "获得同花顺板块分钟级数据.py"),
     Stage("turnover", "股票日频换手率", "获得股票日频换手率.py"),
     Stage("stock_fans", "股票粉丝特征增量", "获得股票粉丝特征.py", ("--sleep-sec", "0.5")),
+    Stage("security_master", "证券列表及分类刷新（不下载行情）", "更新证券清单.py"),
 )
+
+SECURITY_MASTER_BASE_DIR = Path(r"D:\database\security_master")
+SECURITY_MASTER_PREREQUISITE_FOR = {
+    "stock_daily", "index_daily", "ths_level1_index_daily", "etf_daily",
+    "qmt_company", "qmt_adj", "stock_mins", "turnover",
+}
 
 
 STAGE_KEY_ALIASES = {
@@ -346,6 +355,29 @@ def _check_target_date(con, check: OutputCheck, stage_args: dict[str, list[str]]
     return passed, "；".join(details)
 
 
+def _check_security_master(stage_args: dict[str, list[str]]) -> tuple[bool, str]:
+    """清单按获取自然日验收；与市场行情的目标交易日分开。"""
+    base = Path(_argument_value(stage_args.get("security_master", []), ("--base-dir",)) or SECURITY_MASTER_BASE_DIR)
+    try:
+        manifest = json.loads((base / "latest.json").read_text(encoding="utf-8"))
+        if (manifest.get("schema_version") != 1 or manifest.get("status") != "complete"
+                or manifest.get("snapshot_date") != date.today().isoformat()):
+            return False, "缺少今日完整证券清单"
+        snapshot = (base / manifest["parquet"]).resolve()
+        if not snapshot.is_relative_to(base.resolve()):
+            return False, "证券清单路径越界"
+        if hashlib.sha256(snapshot.read_bytes()).hexdigest() != manifest["parquet_sha256"]:
+            return False, "证券清单快照校验失败"
+        if hashlib.sha256(Path(manifest["factor_scope_path"]).read_bytes()).hexdigest() != manifest["factor_scope_sha256"]:
+            return False, "因子批准范围变化后证券清单尚未刷新"
+        counts = manifest.get("current_type_counts", {})
+        if any(not isinstance(counts.get(k), int) or counts[k] <= 0 for k in ("stock", "etf", "index", "ths_sector")):
+            return False, "证券类型缺失或分类为空"
+        return True, f"获取日={manifest['snapshot_date']}，当前证券={manifest['current_count']}，分类={counts}"
+    except (OSError, ValueError, KeyError, TypeError):
+        return False, "证券清单缺失、损坏或元信息不完整"
+
+
 def print_data_update_summary(
     *,
     selected_stages: list[Stage],
@@ -363,14 +395,27 @@ def print_data_update_summary(
         print("演练模式：所有阶段均未真正执行，不检查落盘日期。")
         return True
 
+    selected_keys = {stage.key for stage in selected_stages}
+    incomplete: list[str] = []
+    if "security_master" in selected_keys:
+        passed, detail = _check_security_master(stage_args)
+        rc = stage_results.get("security_master")
+        passed = passed and (rc == 0 or (check_only and rc is None))
+        print(f"[{'通过' if passed else '失败'}] 证券列表：{detail}")
+        if not passed:
+            incomplete.append("证券列表")
+        if check_records is not None:
+            check_records.append({"stage": "security_master", "passed": passed,
+                                  "validation_scope": "current_day_security_catalog", "detail": detail})
+        if selected_keys == {"security_master"}:
+            return passed
+
     try:
         import duckdb
     except ImportError as exc:
         print(f"[WARN] 缺少 duckdb，无法检查落盘日期：{exc}")
         return False
 
-    selected_keys = {stage.key for stage in selected_stages}
-    incomplete: list[str] = []
     with duckdb.connect(database=":memory:") as con:
         stock_check = next(check for check in OUTPUT_CHECKS if check.stage_key == "stock_daily")
         try:
@@ -452,6 +497,12 @@ def _selected_stages(args: argparse.Namespace) -> list[Stage]:
         if stage.key in skip:
             continue
         selected.append(stage)
+    # 原定时任务即使仍传旧的 --only 基础阶段列表，也先刷新证券清单。
+    if any(stage.key in SECURITY_MASTER_PREREQUISITE_FOR for stage in selected) and "security_master" not in skip:
+        master = next(stage for stage in STAGES if stage.key == "security_master")
+        selected = [master, *(stage for stage in selected if stage.key != "security_master")]
+    elif any(stage.key == "security_master" for stage in selected):
+        selected.sort(key=lambda stage: stage.key != "security_master")
     return selected
 
 

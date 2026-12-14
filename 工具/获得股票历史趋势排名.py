@@ -31,6 +31,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_UNIVERSE = PROJECT_ROOT / "全市场股票代码" / "universe.parquet"
 DEFAULT_OUTPUT_DIR = Path(r"D:\database\signal_daily")
 DEFAULT_MARKET_DATA_DIR = Path(r"D:\database\stock_basic_data_daily")
+# D27：截止日后的外部人气结果取最新；此前因子禁止新增或回写。
+FACTOR_WRITE_CUTOFF = date(2026, 4, 30)
 URL = "https://gbcdn.dfcfw.com/rank/history/year/{req_code}.js?type=0"
 PAYLOAD_RE = re.compile(r"var\s+rankHistory\s*=\s*'([^']+)'", re.ASCII)
 AES_KEY = hashlib.md5(b"getUtilsFromFile").hexdigest().encode("ascii")
@@ -219,6 +221,10 @@ def write_records(
     factor_ids: tuple[str, ...],
 ) -> None:
     if frame.is_empty():
+        return
+    frame = frame.filter(pl.col("time").dt.date() > pl.lit(FACTOR_WRITE_CUTOFF))
+    if frame.is_empty():
+        LOGGER.info("本批仅含受保护历史日期，跳过写入（截止日 %s）", FACTOR_WRITE_CUTOFF)
         return
     frame = frame.with_columns(pl.col("time").dt.year().alias("_year"), pl.col("time").dt.month().alias("_month"))
     for factor, source in FACTOR_FIELDS.items():

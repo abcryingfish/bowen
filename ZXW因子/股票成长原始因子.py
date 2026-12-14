@@ -146,6 +146,52 @@ def _standalone_values(values: np.ndarray, quarters: np.ndarray, years: np.ndarr
     return result
 
 
+def _cagr_dependency_starts(
+    source_glob: str,
+    stock_codes: list[str],
+    observation_start: pd.Timestamp,
+    observation_end: pd.Timestamp,
+    initial_start: pd.Timestamp,
+) -> dict[str, pd.Timestamp]:
+    """Find older required quarters without changing other growth inputs.
+
+    Three-year TTM CAGR needs the quarter 16 periods before its latest
+    disclosed report (including the prior cumulative quarter). Read only
+    report metadata here; announcement dates prevent future reports from
+    choosing the historical anchor. The 1700-day budget is not a hard cap.
+    """
+    if not stock_codes:
+        return {}
+    direct = Path(source_glob)
+    paths = [str(direct)] if direct.is_file() else sorted(glob.glob(source_glob))
+    if not paths:
+        return {}
+    with duckdb.connect(database=":memory:", config={"threads": 2, "memory_limit": "1GB"}) as con:
+        anchors = con.execute(
+            """
+            SELECT UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
+                   COALESCE(
+                       MAX(CAST(report_date AS DATE)) FILTER (WHERE CAST(announce_date AS DATE) <= ?),
+                       MIN(CAST(report_date AS DATE))
+                   ) AS anchor_report
+            FROM read_parquet(?, union_by_name=true)
+            WHERE CAST(report_date AS DATE) <= ?
+              AND CAST(announce_date AS DATE) <= ?
+              AND UPPER(TRIM(CAST(htsc_code AS VARCHAR))) IN (SELECT unnest(?))
+            GROUP BY htsc_code
+            """,
+            [observation_start.date(), paths, observation_end.date(), observation_end.date(), stock_codes],
+        ).df()
+    starts: dict[str, pd.Timestamp] = {}
+    for row in anchors.itertuples(index=False):
+        if pd.isna(row.anchor_report):
+            continue
+        required = (pd.Timestamp(row.anchor_report).to_period("Q") - 16).end_time.normalize()
+        if required < initial_start:
+            starts[str(row.htsc_code)] = required
+    return starts
+
+
 def _snapshot_factor_values(states: dict[str, dict[pd.Timestamp, dict[str, Any]]]) -> dict[str, float]:
     report_dates = sorted(set().union(*(set(table_state) for table_state in states.values())))
     result = {key: np.nan for key in FACTOR_NAME_MAP.values()}
@@ -374,6 +420,7 @@ def build_stock_growth_raw_factor_bundle(
     stock_codes: set[str] | list[str] | tuple[str, ...],
     source_globs: dict[str, str] | None = None,
     target_factor_keys: set[str] | list[str] | tuple[str, ...] | None = None,
+    factor_state_stores: dict | None = None,
 ) -> dict[str, object]:
     index = pd.DatetimeIndex(pd.to_datetime(C.index)).floor("D")
     market_codes = {_normalize_code(code) for code in C.columns}
@@ -392,7 +439,29 @@ def build_stock_growth_raw_factor_bundle(
     balance = _read_quarter_table(source_glob=sources["Balance"], columns=["tot_shrhldr_eqy_excl_min_int"], stock_codes=target_codes, start_date=history_start, end_date=history_end)
     cashflow = _read_quarter_table(source_glob=sources["CashFlow"], columns=["net_cash_flows_oper_act"], stock_codes=target_codes, start_date=history_start, end_date=history_end)
     pershare = _read_quarter_table(source_glob=sources["PershareIndex"], columns=["sales_gross_profit", "gross_profit"], stock_codes=target_codes, start_date=history_start, end_date=history_end)
-    events = _point_in_time_quarter_factor_events(income, balance, cashflow, pershare, requested)
+    if factor_state_stores is not None:
+        from 因子热缓存管理 import compute_financial_event_checkpoint
+        events = compute_financial_event_checkpoint(_point_in_time_quarter_factor_events,
+            [income, balance, cashflow, pershare], requested, factor_state_stores,target_date=history_end)
+    else:
+        events = _point_in_time_quarter_factor_events(income, balance, cashflow, pershare, requested)
     for key, frame in events.items():
         factor_dfs[key] = _events_to_daily(frame, index, target_codes)
+    cagr_key = "revenue_cagr_3y_ttm"
+    if cagr_key in requested:
+        candidates = factor_dfs[cagr_key].columns[factor_dfs[cagr_key].isna().any()].tolist()
+        starts = _cagr_dependency_starts(sources["Income"], candidates, index.min(), history_end, history_start)
+        if starts:
+            extra_codes = sorted(starts)
+            extra_start = min(starts.values())
+            extra_frames = []
+            for table, frame in (("Income", income), ("Balance", balance), ("CashFlow", cashflow), ("PershareIndex", pershare)):
+                columns = [column for column in frame.columns if column not in {"htsc_code", "report_date", "announce_date"}]
+                extra_frames.append(_read_quarter_table(
+                    source_glob=sources[table], columns=columns, stock_codes=extra_codes,
+                    start_date=extra_start, end_date=history_end,
+                ))
+            extra_events = _point_in_time_quarter_factor_events(*extra_frames, factor_keys={cagr_key})
+            extended = _events_to_daily(extra_events[cagr_key], index, extra_codes)
+            factor_dfs[cagr_key].loc[:, extra_codes] = extended
     return {"bundle_id": BUNDLE_ID, "factor_dfs": factor_dfs, "factor_name_map": selected_map}

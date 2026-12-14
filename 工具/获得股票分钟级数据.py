@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """股票 1 分钟 K 线下载。
 
-每次运行：先扫描本地 parquet 得到全库最新分钟；再用 xtquant 板块数据读取
+每次运行：先从分区索引读取各证券最新分钟及前收；再用 xtquant 板块数据读取
 “沪深A股”股票池；用 xtquant 先下载本地缓存，再读取 1m K 线，转换为现有
 parquet schema 后落盘，全部完成后统一重建 merged.parquet。
 
@@ -18,7 +18,13 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
-import duckdb
+try:
+    from 证券增量索引 import minute_state, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import minute_state, refresh_used_indexes
+
 import pandas as pd
 import polars as pl
 from xtquant import xtdata
@@ -39,7 +45,7 @@ if hasattr(sys.stderr, "reconfigure"):
 BASE_DIR = r"D:\database\stock_basic_data_mins"
 DAILY_BASE_DIR = r"D:\database\stock_basic_data_daily"
 SIGNAL_DAILY_DIR = r"D:\database\signal_daily"
-SIGNAL_REFERENCE_FACTOR = "总买入信号"
+SIGNAL_REFERENCE_FACTOR = "次买入信号"
 DEFAULT_SECTOR_NAME = "\u6caa\u6df1A\u80a1"
 DEFAULT_START_DATE = "2010-01-01"
 MIN_PARQUET_BYTES = 12
@@ -49,7 +55,6 @@ MAX_RETRIES = 3
 REQUEST_SLEEP_SECONDS = 0.1
 DEFAULT_MAX_YEAR = datetime.now().year
 DEFAULT_END_DATETIME = ""
-LOOKBACK_DAYS = 7
 AFTER_CLOSE_CLEANUP_TIME = (15, 30)
 DEFAULT_MARKET_CLOSE_TIME = (15, 0)
 
@@ -179,6 +184,19 @@ def _is_readable_parquet(path: Path) -> bool:
         return False
 
 
+def append_daily_rows(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    """保留旧值和旧NULL，仅接纳各证券已存末次时刻之后的行。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
+
+
 def rebuild_merged_parquets(
     base_dir: str,
     touched_partitions: set[tuple[int, int, int]],
@@ -202,10 +220,10 @@ def rebuild_merged_parquets(
             continue
 
         try:
-            merged_df = pl.concat(
-                [pl.scan_parquet(str(path)) for path in input_files],
-                how="diagonal_relaxed",
-            ).collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_daily_rows(old, new)
             if transform_merged is not None:
                 merged_df = transform_merged(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
@@ -378,74 +396,15 @@ def read_xtquant_history(
     return _normalize_xtquant_dataframe(raw_df, code, prior_close=prior_close)
 
 
-def _collect_scan_parquet_paths(base_dir: str, scan_months: int = 3) -> list[str]:
-    base_path = Path(base_dir)
-    merged_files = sorted(base_path.glob("**/merged.parquet"))
-    if merged_files:
-        return [str(p).replace("\\", "/") for p in merged_files]
-    return []
-
-
 def scan_latest_downloaded_state(
     base_dir: str,
     scan_months: int = 3,
 ) -> tuple[dict[str, datetime], dict[str, float]]:
-    """扫描本地 parquet，返回每只股票最新分钟与该分钟 close。"""
-    latest_time_map: dict[str, datetime] = {}
-    latest_close_map: dict[str, float] = {}
-    if not os.path.exists(base_dir):
-        return latest_time_map, latest_close_map
-
-    parquet_paths = _collect_scan_parquet_paths(base_dir, scan_months=scan_months)
-    if not parquet_paths:
-        print("未发现本地 parquet，将按默认起始日处理新股票。")
-        return latest_time_map, latest_close_map
-
-    try:
-        print(f"正在扫描已下载的数据（{len(parquet_paths)} 个 parquet），请稍候...")
-        if len(parquet_paths) == 1:
-            from_clause = f"read_parquet('{parquet_paths[0]}', union_by_name=true)"
-        else:
-            quoted = ", ".join(f"'{path}'" for path in parquet_paths)
-            from_clause = f"read_parquet([{quoted}], union_by_name=true)"
-        query = f"""
-        WITH normalized AS (
-            SELECT
-                UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-                CAST(time AS TIMESTAMP) AS time,
-                TRY_CAST(close AS DOUBLE) AS close
-            FROM {from_clause}
-            WHERE htsc_code IS NOT NULL
-              AND time IS NOT NULL
-        )
-        SELECT
-            htsc_code,
-            MAX(time) AS latest_time,
-            ARG_MAX(close, time) AS latest_close
-        FROM normalized
-        GROUP BY 1
-        """
-        latest_df = duckdb.query(query).df()
-        if latest_df.empty:
-            print("扫描完成，但未发现有效历史记录。")
-            return latest_time_map, latest_close_map
-
-        latest_df["latest_time"] = pd.to_datetime(latest_df["latest_time"]).dt.floor("min")
-        for _, row in latest_df.iterrows():
-            code = normalize_code(row["htsc_code"])
-            latest_time_map[code] = row["latest_time"].to_pydatetime()
-            if pd.notna(row.get("latest_close")):
-                latest_close_map[code] = float(row["latest_close"])
-
-        print(f"发现已下载 {len(latest_time_map)} 个股票的分钟历史数据。")
-    except Exception as exc:
-        print(f"[WARN] 扫描本地历史数据失败，将按默认起始日处理: {exc}")
-
-    return latest_time_map, latest_close_map
+    return minute_state(base_dir)
 
 
 def scan_latest_downloaded_times(base_dir: str, scan_months: int = 3) -> dict[str, datetime]:
-    """扫描本地 parquet，返回每只股票已下载到的最新分钟。"""
+    """读取分区索引，返回每只股票已下载到的最新分钟。"""
     latest_time_map, _ = scan_latest_downloaded_state(base_dir, scan_months=scan_months)
     return latest_time_map
 
@@ -461,26 +420,22 @@ def load_xtquant_sector_universe(sector_name: str) -> list[str]:
 
 def build_download_plan(
     all_codes: list[str],
-    global_latest_time: datetime | None,
+    latest_time_map: dict[str, datetime],
     default_start_date: datetime,
     time_end_date: datetime,
 ) -> tuple[dict[datetime, list[str]], dict[str, int]]:
     stats = {"up_to_date": 0, "incremental": 0, "full_new": 0}
-    if global_latest_time is None:
-        start_date = default_start_date
-        stats["full_new"] = len(all_codes)
-    else:
-        start_date = global_latest_time - timedelta(days=LOOKBACK_DAYS)
-        stats["incremental"] = len(all_codes)
-
-    start_date = start_date.replace(second=0, microsecond=0)
-    if start_date > time_end_date:
-        stats["up_to_date"] = len(all_codes)
-        stats["incremental"] = 0
-        stats["full_new"] = 0
-        return {}, stats
-
-    return {start_date: [normalize_code(code) for code in all_codes]}, stats
+    plan: dict[datetime, list[str]] = {}
+    for code in sorted({normalize_code(code) for code in all_codes}):
+        latest = latest_time_map.get(code)
+        start_date = default_start_date if latest is None else latest + timedelta(minutes=1)
+        start_date = start_date.replace(second=0, microsecond=0)
+        if start_date > time_end_date:
+            stats["up_to_date"] += 1
+            continue
+        stats["full_new" if latest is None else "incremental"] += 1
+        plan.setdefault(start_date, []).append(code)
+    return dict(sorted(plan.items())), stats
 
 
 def iter_year_windows(range_start: datetime, range_end: datetime, now: datetime) -> list[tuple[int, datetime, datetime]]:
@@ -509,6 +464,7 @@ def fetch_codes_with_retry(
             result = read_xtquant_history(code, time_start_date, time_end_date, prior_close=prior_close)
             if result is None or result.is_empty():
                 return None
+            result = result.filter(pl.col("time").is_between(time_start_date, time_end_date))
             return result
         except Exception as exc:
             retry_count += 1
@@ -598,7 +554,7 @@ def parse_args() -> argparse.Namespace:
         "--scan-months",
         type=int,
         default=3,
-        help="兼容旧参数，当前仅扫描日级 merged.parquet",
+        help="兼容旧参数，当前按索引读取逐股末次分钟",
     )
     parser.add_argument(
         "--skip-rebuild",
@@ -648,7 +604,7 @@ def main() -> None:
     print(f"股票池（xtquant/{args.sector_name}）: {len(all_codes)} 只")
     print("=" * 60)
     download_plan, plan_stats = build_download_plan(
-        all_codes, global_latest_time, default_start_date, time_end_date
+        all_codes, latest_time_map, default_start_date, time_end_date
     )
     pending_codes = sum(len(codes) for codes in download_plan.values())
     print(
@@ -753,3 +709,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

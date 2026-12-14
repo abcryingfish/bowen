@@ -287,10 +287,10 @@ class MacKdjBottomScoreBuyAndHoldStrategy(bt.Strategy):
             if not np.isfinite(close_px) or close_px <= 0:
                 continue
 
-            mac_total = float(d.mac_total[0]) if np.isfinite(float(d.mac_total[0])) else 0.0
-            kdj_signal = float(d.kdj_signal[0]) if np.isfinite(float(d.kdj_signal[0])) else 0.0
-            obv_bullish = float(d.obv_bullish[0]) if np.isfinite(float(d.obv_bullish[0])) else 0.0
-            bottom_score = float(d.bottom_score[0]) if np.isfinite(float(d.bottom_score[0])) else 0.0
+            mac_total = float(d.mac_total[0]) if np.isfinite(float(d.mac_total[0])) else np.nan
+            kdj_signal = float(d.kdj_signal[0]) if np.isfinite(float(d.kdj_signal[0])) else np.nan
+            obv_bullish = float(d.obv_bullish[0]) if np.isfinite(float(d.obv_bullish[0])) else np.nan
+            bottom_score = float(d.bottom_score[0]) if np.isfinite(float(d.bottom_score[0])) else np.nan
 
             pending_sell = self.pending_sell_signals.pop(d._name, None)
             pending_buy = self.pending_buy_signals.pop(d._name, None)
@@ -636,7 +636,10 @@ def run_yearly_backtests(years: list[int]) -> pd.DataFrame:
         signal_factor_df = signal_df.rename(columns=FACTOR_COLUMN_MAP)
         bt_df = price_df.merge(signal_factor_df, on=["time", "htsc_code"], how="left")
         for factor_col in FACTOR_COLUMN_MAP.values():
-            bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").fillna(0.0)
+            if factor_col not in bt_df.columns:
+                bt_df[factor_col] = np.nan
+            else:
+                bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
         out = run_zxw_backtest(target_codes=target_codes, df_multi=bt_df, backtest_start=backtest_start, backtest_end=backtest_end)
         row = {"year": year, **out["summary"], "summary_path": out["summary_path"]}

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101615">
+  <title>ika 页面 · 股票池观察台</title>
+  <link rel="icon" href="../shared/assets/bothwin-logo.png">
+  <link rel="stylesheet" href="./pool.css">
+  <script defer src="./notes.js"></script>
+  <script defer src="./style-ledger.js"></script>
+  <script defer src="./pool.js"></script>
+</head>
+<body>
+  <header class="topbar"><div class="topinner">
+    <span class="workspace-name">研究工作台</span>
+    <span class="grow"></span><span class="demo"><i></i> 矩阵评分为演示</span>
+  </div></header>
+  <main>
+    <div class="pagehead"><div><div class="kicker">WATCHLIST</div><h1>股票池观察台</h1></div>
+      <button class="primary" id="add"><span aria-hidden="true">＋</span> 添加股票</button>
+    </div>
+    <section id="content" aria-label="股票研究"></section>
+    <details id="research-notes" class="research-notes panel">
+      <summary>研究笔记 <span id="note-stock" class="context"></span></summary>
+      <div class="note-body">
+        <label for="note-text">Markdown 笔记</label>
+        <fieldset id="note-actions" class="note-actions" disabled>
+          <span id="note-format">
+            <button type="button" data-style="heading">标题</button>
+            <button type="button" data-style="bold"><b>粗体</b></button>
+            <button type="button" data-style="italic"><i>斜体</i></button>
+            <button type="button" data-style="list">列表</button>
+            <button type="button" data-style="quote">引用</button>
+            <button type="button" id="note-file-button">插入图片</button>
+          </span>
+          <button type="button" id="note-mode">预览</button>
+          <button type="button" id="note-save">保存</button>
+        </fieldset>
+        <input type="file" id="note-files" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden>
+        <textarea id="note-text" rows="8" disabled placeholder="记录研究判断，或直接粘贴截图"></textarea>
+        <article id="note-preview" class="note-preview" aria-label="笔记预览" hidden></article>
+        <p id="note-status" role="status" class="hint"></p>
+        <button id="note-retry" class="plain" type="button" hidden>重试</button>
+        <button id="note-recover" class="plain" type="button" hidden>另存当前草稿并载入项目版本</button>
+        <p id="note-migration" class="hint" role="status"></p>
+        <p id="note-upload-status" class="hint" role="status"></p>
+      </div>
+    </details>
+    <footer><span><i class="status-light"></i> 矩阵演示分 0–100</span><span>风格相对值来自模型有效性曲线</span></footer>
+  </main>
+  <dialog id="score-dialog" closedby="any" aria-labelledby="calc-name" aria-describedby="calc-context">
+    <div class="modalhead"><h2 id="calc-name">评分计算明细</h2><button type="button" data-close class="close" aria-label="关闭评分明细">×</button></div>
+    <p id="calc-context" class="context"></p>
+    <div id="calc-body"></div>
+  </dialog>
+  <dialog id="add-dialog" closedby="any" aria-labelledby="add-title">
+    <div class="modalhead"><h2 id="add-title">添加股票</h2><button data-close aria-label="关闭" class="close">×</button></div>
+    <form id="add-form"><label for="search">股票名称或六位代码</label>
+      <input id="search" type="search" autocomplete="off" placeholder="例如 宁德时代 或 300750">
+      <div id="candidates"></div>
+      <div id="custom" hidden><p class="hint">可为该代码添加一只自定义模拟股票。</p><label for="custom-name">股票名称</label><input id="custom-name" maxlength="20" placeholder="输入股票名称"><label for="custom-sector">所属板块</label><input id="custom-sector" maxlength="18" placeholder="可选"><button class="primary" type="submit">加入股票池</button></div>
+    </form>
+    <p id="add-status" class="hint" role="status"></p>
+  </dialog>
+  <p id="notice" role="status" class="toast" hidden></p>
+  <script defer src="../shared/edge_float_hud.js?v=20261204-chat"></script>
+</body>
+</html>

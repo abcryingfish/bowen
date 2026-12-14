@@ -302,6 +302,23 @@ def _rank_board_series(
     return ((ranks - 0.5) / counts.astype(float)).rename("percentile")
 
 
+# D21/D23：仅登记已核验公告的退出事件，不从缺K线或ST名称猜测状态。
+# 证据：outputs/d21_growth_attribution_20261118/public_evidence/provenance.json。
+# 普通临时停牌继续参与财务评分；新事件须先核验并补充生效日期。
+_VERIFIED_SCORE_EXIT_DATES = {'688496.SH': '2026-09-11', '002717.SZ': '2026-10-13', '002731.SZ': '2026-11-13', '301139.SZ': '2026-10-28', '000016.SZ': '2026-10-23', '002898.SZ': '2026-07-17', '000004.SZ': '2026-07-14', '002808.SZ': '2026-07-14', '300029.SZ': '2026-07-10', '605081.SH': '2026-07-03', '600608.SH': '2026-07-03', '600193.SH': '2026-07-06', '600636.SH': '2026-06-29', '600599.SH': '2026-06-26', '600696.SH': '2026-06-29', '600421.SH': '2026-06-26', '688287.SH': '2026-06-10', '000638.SZ': '2026-06-03'}
+
+
+def _apply_verified_score_exits(frames: dict[str, pd.DataFrame]) -> dict[str, pd.DataFrame]:
+    """按历史生效日退出排名；原始财务输入不修改，其他股票继续参与。"""
+    result = {key: frame.copy() for key, frame in frames.items()}
+    for frame in result.values():
+        dates = pd.DatetimeIndex(pd.to_datetime(frame.index)).normalize()
+        for code, effective in _VERIFIED_SCORE_EXIT_DATES.items():
+            if code in frame.columns:
+                frame.loc[dates >= max(pd.Timestamp(effective), pd.Timestamp("2026-05-01")), code] = np.nan
+    return result
+
+
 def _align_raw_factor_frames(
     raw_factor_dfs: dict[str, pd.DataFrame],
 ) -> dict[str, pd.DataFrame]:
@@ -377,7 +394,7 @@ def build_growth_multi_board_normalized_factor_bundle(
     *,
     min_board_count: int = DEFAULT_MIN_BOARD_COUNT,
 ) -> dict[str, object]:
-    aligned = _align_raw_factor_frames(raw_factor_dfs)
+    aligned = _apply_verified_score_exits(_align_raw_factor_frames(raw_factor_dfs))
     normalized_memberships = _normalize_memberships(memberships)
     board_index = pd.MultiIndex.from_frame(normalized_memberships[_MEMBERSHIP_KEYS])
     standard_frames = pd.concat(

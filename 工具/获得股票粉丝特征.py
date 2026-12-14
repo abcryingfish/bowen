@@ -39,6 +39,8 @@ LOGGER = logging.getLogger("stock_fans")
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_UNIVERSE = PROJECT_ROOT / "全市场股票代码" / "universe.parquet"
 DEFAULT_OUTPUT_DIR = Path(r"D:\database\signal_daily")
+# D27：截止日后的外部人气结果取最新；此前因子禁止新增或回写。
+FACTOR_WRITE_CUTOFF = date(2026, 4, 30)
 FANS_HISTORY_URL = "https://gbcdn.dfcfw.com/rank/fanshistory/year/{req_code}.js"
 RANK_HISTORY_URL = "https://gbcdn.dfcfw.com/rank/history/year/{req_code}.js?type=0"
 PAYLOAD_RE = re.compile(r"var\s+rankHistoryFans\s*=\s*'([^']+)'", re.ASCII)
@@ -277,6 +279,10 @@ def write_parts(
         pl.col("time").dt.year().alias("_year"),
         pl.col("time").dt.month().alias("_month"),
     )
+    frame = frame.filter(pl.col("time").dt.date() > pl.lit(FACTOR_WRITE_CUTOFF))
+    if frame.is_empty():
+        LOGGER.info("本批仅含受保护历史日期，跳过写入（截止日 %s）", FACTOR_WRITE_CUTOFF)
+        return {}
     paths: dict[tuple[str, int, int], Path] = {}
     for _display_name, source_column in FACTOR_FIELDS.items():
         factor_id = source_column
@@ -304,19 +310,29 @@ def write_parts(
 
 def rebuild_merged(touched_parts: dict[tuple[str, int, int], list[Path]]) -> None:
     for (factor_name, year, month), part_paths in touched_parts.items():
+        # 旧批次part也可能被重放；不重写受保护月文件，原part保留供核查。
+        if (year, month) <= (FACTOR_WRITE_CUTOFF.year, FACTOR_WRITE_CUTOFF.month):
+            LOGGER.info("跳过受保护历史分区 %s %04d-%02d", factor_name, year, month)
+            continue
+        if not part_paths:
+            continue
         month_dir = part_paths[0].parent
         merged_path = month_dir / "merged.parquet"
+        new_frames = [pl.read_parquet(str(path)).filter(
+            pl.col("time").dt.date() > pl.lit(FACTOR_WRITE_CUTOFF)
+        ) for path in part_paths if path.is_file()]
+        new_frames = [frame for frame in new_frames if not frame.is_empty()]
+        if not new_frames:
+            continue
         frames: list[pl.DataFrame] = []
         if merged_path.is_file():
             frames.append(pl.read_parquet(str(merged_path)))
-        frames.extend(pl.read_parquet(str(path)) for path in part_paths if path.is_file())
-        if not frames:
-            continue
+        frames.extend(new_frames)
         merged = (
             pl.concat(frames, how="diagonal_relaxed")
             .select("time", "htsc_code", pl.col("value").cast(pl.Float64))
-            .sort(["htsc_code", "time"])
             .unique(subset=["htsc_code", "time"], keep="last", maintain_order=True)
+            .sort(["htsc_code", "time"])
         )
         temp_path = month_dir / "merged.parquet.tmp"
         merged.write_parquet(str(temp_path), compression="zstd")

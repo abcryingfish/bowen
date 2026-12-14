@@ -82,6 +82,7 @@ PORTFOLIO_DAILY_BASE_PATH = r"D:\database\stock_portfolio_data_daily"
 SIGNAL_DAILY_BASE_PATH = r"D:\database\signal_daily"
 SIGNAL_DAILY_LABEL_BASE_PATH = r"D:\database\signal_daily_label"
 INTRADAY_SIGNAL_SNAPSHOT_BASE_PATH = r"D:\database\intraday_signal_snapshot"
+WEB_FACTOR_SNAPSHOT_BASE_PATH = r"D:\database\intraday_signal_web\factor_snapshots"
 SIGNAL_DAILY_MORPH_BASE_PATH = r"D:\database\signal_daily_形态"
 SECTOR_MODEL_SIGNAL_BASE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -364,7 +365,8 @@ _FACTOR_DISPLAY_TO_INTERNAL: dict[str, tuple[str, ...]] = {
     "放量1.8倍": ("volume_surge_1_8x", "放量1.8倍"),
     "放量2倍": ("volume_surge_2x", "放量2倍"),
     "放量3倍": ("volume_surge_3x", "放量3倍"),
-    "总买入信号": ("total_buy_signal",),
+    "次买入信号": ("total_buy_signal",),
+    "总买入信号": ("total_buy_signal",),  # 兼容已保存的旧名称
     "总买入信号改": ("total_buy_signal_adjusted",),
     "总买入信号（去两弱）": ("total_buy_signal_no_two_weak",),
     "总买入超强底": ("super_strong_bottom",),
@@ -384,6 +386,14 @@ _FACTOR_DISPLAY_TO_INTERNAL: dict[str, tuple[str, ...]] = {
     "卖出因子（1.5-60）": ("sell_factor_1_5_60",),
     "卖出因子（2-60）": ("sell_factor_2_60",),
     "卖出因子（1.5-120）": ("sell_factor_1_5_120",),
+    "卖出因子（无量能过滤）": ("sell_factor_no_volume_filter",),
+    "卖出信号（个股与二级行业15日背离）": ("sell_stock_industry_divergence_15d",),
+    "卖出信号（个股行业独立上涨·20日P90·3/4）": ("sell_stock_independent_20d_p90_3of4",),
+    "放宽要求之2-个股历史要求放宽-近日涨幅限制": ("sell_stock_independent_20d_p70_2of4_3d_up",),
+    "放宽要求之卖出信号（个股行业独立上涨·20日P60·2/4）": ("sell_stock_independent_20d_p60_2of4",),
+    "卖出信号（个股行业独立上涨·40日P90·3/4）": ("sell_stock_independent_40d_p90_3of4",),
+    "卖出信号（个股行业独立上涨·40日P95·3/4）": ("sell_stock_independent_40d_p95_3of4",),
+    "卖出信号（个股行业独立上涨·40日P90·4/4）": ("sell_stock_independent_40d_p90_4of4",),
     "卖出因子（2-120）": ("sell_factor_2_120",),
 }
 
@@ -2179,7 +2189,7 @@ def _build_signal_sql(path_count: int) -> str:
     , filtered AS (
         SELECT
             time_sec AS time,
-            COALESCE(factor_value, 0.0) AS value
+            factor_value AS value
         FROM raw
         WHERE normalized_code = UPPER(?)
           AND time_sec IS NOT NULL
@@ -2240,7 +2250,7 @@ def _build_signal_sql_chronological_limited(path_count: int, max_rows: int) -> s
     , filtered AS (
         SELECT
             time_sec AS time,
-            COALESCE(factor_value, 0.0) AS value
+            factor_value AS value
         FROM raw
         WHERE normalized_code = UPPER(?)
           AND time_sec IS NOT NULL
@@ -2270,102 +2280,276 @@ def _build_signal_sql_chronological_limited(path_count: int, max_rows: int) -> s
     """
 
 
+def _current_intraday_day_ts() -> int:
+    """按北京时间确定当天，返回与日线图一致的 UTC 日锚。"""
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    return int(datetime(today.year, today.month, today.day, tzinfo=timezone.utc).timestamp())
+
+
 def _intraday_snapshot_path_for_timestamp(time_ts: int) -> Path | None:
     try:
-        dt = datetime.fromtimestamp(int(time_ts))
+        dt = datetime.fromtimestamp(int(time_ts), timezone.utc)
     except (TypeError, ValueError, OSError):
         return None
-    if dt.date() > datetime.now().date():
+    if _utc_day_start_ts(time_ts) != _current_intraday_day_ts():
         return None
-    root = Path(INTRADAY_SIGNAL_SNAPSHOT_BASE_PATH)
-    requested = root / f"intraday_signal_snapshot_{dt:%Y-%m-%d}.sqlite"
-    if requested.is_file():
-        return requested
-    # 周末/节假日允许回退到最近一个已生成的交易日，但历史日期仍不跨日回退。
-    if dt.date() != datetime.now().date():
-        return None
-    candidates = sorted(root.glob("intraday_signal_snapshot_????-??-??.sqlite"), reverse=True)
-    for candidate in candidates:
-        try:
-            candidate_day = datetime.strptime(candidate.stem[-10:], "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        if candidate_day <= dt.date():
-            return candidate
+    for root, prefix in ((WEB_FACTOR_SNAPSHOT_BASE_PATH, "factor_snapshot"),
+                         (INTRADAY_SIGNAL_SNAPSHOT_BASE_PATH, "intraday_signal_snapshot")):
+        requested = Path(root) / f"{prefix}_{dt:%Y-%m-%d}.sqlite"
+        if requested.is_file():
+            return requested
     return None
 
 
-def _query_intraday_signal_fallback(code: str, factor: str, time_ts: int) -> dict[str, Any] | None:
-    path = _intraday_snapshot_path_for_timestamp(time_ts)
-    if path is None:
+def _published_factor_formula_version() -> str | None:
+    """发布后只允许同版快照补当前值；旧快照原件保留，但不与新日频混比。"""
+    path = Path(SIGNAL_DAILY_BASE_PATH) / "_state" / "factor_formula_release.json"
+    if not path.is_file():
         return None
-    conn = sqlite3.connect(path)
-    conn.row_factory = sqlite3.Row
-    try:
-        meta = conn.execute("SELECT * FROM snapshot_meta WHERE id=1").fetchone()
-        if meta is None:
-            return None
-        factor_rows = conn.execute(
-            "SELECT factor_name, value FROM snapshot_values WHERE htsc_code=?",
-            (str(code).strip().upper(),),
-        ).fetchall()
-        available = {str(item["factor_name"]) for item in factor_rows}
-        resolved = _resolve_factor_column_name(str(factor).strip(), available)
-        row = next((item for item in factor_rows if str(item["factor_name"]) == resolved), None)
-        if row is None:
-            return None
-        quote_time = int(datetime.strptime(str(meta["quote_cutoff_time"]), "%Y-%m-%d %H:%M:%S").timestamp())
-        signal_time = (quote_time // 86400) * 86400
-        return {
-            "signals": [{"time": signal_time, "value": float(row["value"] or 0.0)}],
-            "meta": {
-                "code": code, "interval": "1day", "factor": factor,
-                "resolved_factor": resolved, "server_time": int(time.time()),
-                "last_signal_time": signal_time, "has_new_data": True,
-                "row_count": 1, "from": None, "to": time_ts,
-                "base_path": str(path), "source": "intraday_snapshot",
-                "provisional": True, "quote_cutoff_time": str(meta["quote_cutoff_time"]),
-                "round_id": int(meta["round_id"]),
-            },
-        }
-    finally:
-        conn.close()
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    version = payload.get("formula_version")
+    if not isinstance(version, str) or not version.strip():
+        raise MarketDataError("正式因子发布清单缺少公式版本，不能使用盘中快照补值")
+    return version.strip()
 
 
 def _query_intraday_factor_snapshot_fallback(code: str, time_ts: int) -> dict[str, Any] | None:
+    """只读指定日期的实际末值；整轮数据和元信息使用同一个 SQLite 读事务。"""
     path = _intraday_snapshot_path_for_timestamp(time_ts)
     if path is None:
         return None
-    conn = sqlite3.connect(path)
+    published_version = _published_factor_formula_version()
+    day = datetime.fromtimestamp(int(time_ts), timezone.utc).strftime("%Y-%m-%d")
+    conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("BEGIN")
         meta = conn.execute("SELECT * FROM snapshot_meta WHERE id=1").fetchone()
-        if meta is None:
+        if meta is None or str(meta["trading_day"]) != day:
             return None
-        rows = conn.execute(
-            "SELECT factor_name, value FROM snapshot_values WHERE htsc_code=? ORDER BY factor_name",
-            (str(code).strip().upper(),),
-        ).fetchall()
-        if not rows:
+        if path.name.startswith("factor_snapshot_"):
+            row = conn.execute("SELECT * FROM stock_snapshots WHERE htsc_code=?",
+                               (str(code).strip().upper(),)).fetchone()
+            if row is None:
+                return None
+            raw_values = json.loads(row["factors_json"])
+            quote_at = str(row["quote_at"])
+            factor_meta = json.loads(row["factor_meta_json"]) if "factor_meta_json" in row.keys() else {}
+        else:
+            rows = conn.execute("SELECT factor_name,value FROM snapshot_values WHERE htsc_code=?",
+                                (str(code).strip().upper(),)).fetchall()
+            raw_values = {str(row["factor_name"]): row["value"] for row in rows}
+            quote_at = str(meta["quote_cutoff_time"])
+            factor_meta = {}
+        if not raw_values or datetime.fromisoformat(quote_at).strftime("%Y-%m-%d") != day:
             return None
-        quote_time = int(datetime.strptime(str(meta["quote_cutoff_time"]), "%Y-%m-%d %H:%M:%S").timestamp())
-        internal_names = [str(row["factor_name"]) for row in rows]
-        labels = _build_factor_display_label_map(internal_names)
-        factors = {labels.get(str(row["factor_name"]), str(row["factor_name"])): float(row["value"] or 0.0) for row in rows}
+        factors = {}
+        for name, value in raw_values.items():
+            if published_version is not None and factor_meta.get(name, {}).get("formula_version") != published_version:
+                continue
+            number = float(value) if value is not None else None
+            factors[str(name)] = number if number is not None and math.isfinite(number) else None
+        if not factors:
+            return None
         return {
-            "time": quote_time,
-            "factors": factors,
+            "time": _utc_day_start_ts(time_ts), "factors": factors,
             "meta": {
                 "code": code, "interval": "1day", "mode": "all", "group_id": "",
                 "count": len(factors), "total_factor_count": len(factors),
                 "base_path": str(path), "server_time": int(time.time()),
                 "source": "intraday_snapshot", "provisional": True,
-                "quote_cutoff_time": str(meta["quote_cutoff_time"]),
-                "round_id": int(meta["round_id"]),
+                "quote_cutoff_time": quote_at, "round_id": int(meta["round_id"]),
+                "factor_quote_times": {name: factor_meta.get(name, {}).get("quote_at", quote_at) for name in factors},
+                "factor_calculated_times": {
+                    name: factor_meta.get(name, {}).get("calculated_at",
+                        meta["calc_finished_at"] if "calc_finished_at" in meta.keys() else None)
+                    for name in factors},
             },
         }
     finally:
         conn.close()
+
+
+_NEW_SIGNAL_KEYS = frozenset({
+    "hong_historical_bottom", "hong_near_historical_bottom", "hong_major_bottom",
+    "hong_small_bottom", "hong_mini_bottom", "hong_ultra_mini_bottom",
+    "total_buy_signal", "tdx_five_day_level6_no_concentration", "sell_factor_1_5_120",
+})
+_NEW_SIGNAL_FORMAL_CACHE: dict[tuple, dict] = {}
+_NEW_SIGNAL_FORMAL_LOCK = Lock()
+
+
+def _new_signal_now() -> datetime:
+    return datetime.now(timezone(timedelta(hours=8)))
+
+
+def _new_signal_formal_values(day: str, factors: list[str]) -> dict[str, dict]:
+    """按选中因子批量读取正式日值；缺行/null 保持未知，不能冒充昨日无信号。"""
+    stamp = _date_str_to_utc_unix_day(day)
+    result = {}
+    with duckdb.connect(database=":memory:", config={"threads": 1}) as conn:
+        for factor in factors:
+            base, resolved = _resolve_signal_factor_storage(factor)
+            paths = _build_factor_partition_paths(base, resolved, stamp, stamp) if resolved else []
+            signature = tuple((p, os.stat(p).st_mtime_ns, os.stat(p).st_size) for p in paths)
+            cache_key = (day, factor, signature)
+            with _NEW_SIGNAL_FORMAL_LOCK:
+                cached = _NEW_SIGNAL_FORMAL_CACHE.get(cache_key)
+            if cached is None:
+                cached = {}
+                if paths:
+                    # 与既有日频查询使用同一时间转换、目录解析及主键口径。
+                    rows = conn.execute("""
+                        WITH raw AS (
+                            SELECT UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS code,
+                                COALESCE(TRY_CAST(time AS BIGINT),
+                                    CAST(EPOCH(TRY_CAST(time AS TIMESTAMP)) AS BIGINT)) AS ts,
+                                TRY_CAST(value AS DOUBLE) AS value
+                            FROM read_parquet(?, union_by_name=true)
+                        )
+                        SELECT code, value FROM raw WHERE ts >= ? AND ts < ?
+                        QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY ts DESC) = 1
+                    """, [paths, stamp, stamp + 86400]).fetchall()
+                    cached = {str(code): float(value) if value is not None and math.isfinite(value) else None
+                              for code, value in rows}
+                with _NEW_SIGNAL_FORMAL_LOCK:
+                    if len(_NEW_SIGNAL_FORMAL_CACHE) >= 32:
+                        _NEW_SIGNAL_FORMAL_CACHE.pop(next(iter(_NEW_SIGNAL_FORMAL_CACHE)))
+                    _NEW_SIGNAL_FORMAL_CACHE[cache_key] = cached
+            for code, value in cached.items():
+                result.setdefault(code, {})[factor] = {
+                    "value": value, "source": "formal", "quote_at": "", "calculated_at": "",
+                }
+    return result
+
+
+def _new_signal_live_values(day: str, factors: list[str], *, closed: bool) -> tuple[dict, dict]:
+    """只读网页计算引擎末值，绝不从首次/最近命中记录重建当前信号。"""
+    path = Path(WEB_FACTOR_SNAPSHOT_BASE_PATH) / f"factor_snapshot_{day}.sqlite"
+    if not path.is_file():
+        return {}, {}
+    published_version = _published_factor_formula_version()
+    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=5) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("BEGIN")
+        raw_meta = conn.execute("SELECT * FROM snapshot_meta WHERE id=1").fetchone()
+        if raw_meta is None or raw_meta["trading_day"] != day:
+            return {}, {}
+        meta = dict(raw_meta)
+        rows = conn.execute("SELECT * FROM stock_snapshots").fetchall()
+    result = {}
+    for row in rows:
+        values = json.loads(row["factors_json"])
+        times = json.loads(row["factor_meta_json"]) if "factor_meta_json" in row.keys() else {}
+        for factor in factors:
+            if factor not in values:
+                continue
+            value = values[factor]
+            if not isinstance(value, (float, int)) or not math.isfinite(value):
+                continue
+            info = times.get(factor, {})
+            if published_version is not None and info.get("formula_version") != published_version:
+                continue
+            quote_at = str(info.get("quote_at") or row["quote_at"])
+            calculated_at = str(info.get("calculated_at") or meta.get("calc_finished_at") or "")
+            if quote_at[:10] != day:
+                continue
+            # 取消检测、池外或本轮未计算的旧值不再作为当前仍满足。
+            if not closed and calculated_at != str(meta.get("calc_finished_at") or ""):
+                continue
+            # 收盘后只接受真正的收盘行情，不拿午间/停算前末值冒充收盘。
+            if closed and quote_at[11:19] < "15:00:00":
+                continue
+            result.setdefault(str(row["htsc_code"]).strip().upper(), {})[factor] = {
+                "value": float(value), "source": "intraday_close" if closed else "intraday",
+                "quote_at": quote_at, "calculated_at": calculated_at,
+            }
+    return result, meta
+
+
+def query_intraday_new_signals(day: Any, baseline_day: Any, signals: Any) -> dict[str, Any]:
+    """所选信号 OR 股票池：昨日正式收盘无、今日当前/收盘有。只读查询。"""
+    day, baseline_day = str(day or ""), str(baseline_day or "")
+    now = _new_signal_now()
+    today = now.strftime("%Y-%m-%d")
+    for value in (day, baseline_day):
+        try:
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+                raise ValueError
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise MarketDataValidationError("日期必须为有效的 YYYY-MM-DD") from exc
+    if not baseline_day < day <= today:
+        raise MarketDataValidationError("上一交易日必须早于查看日期，且不可查询未来日期")
+    selected = sorted(set(str(signals or "").split(",")) - {""})
+    if not selected or not set(selected).issubset(_NEW_SIGNAL_KEYS):
+        raise MarketDataValidationError("signals 必须包含当前页面支持的信号 ID，以逗号分隔")
+    closed = day < today or now.hour >= 15
+    try:
+        previous = _new_signal_formal_values(baseline_day, selected)
+        missing_factors = [factor for factor in selected
+                           if not any(row.get(factor, {}).get("value") is not None for row in previous.values())]
+        if missing_factors:
+            raise MarketDataNotFoundError(f"{baseline_day} 缺少所选信号的正式收盘数据：{','.join(missing_factors)}")
+        current = _new_signal_formal_values(day, selected) if closed else {}
+        meta = {}
+        if day == today:
+            live, meta = _new_signal_live_values(day, selected, closed=closed)
+            for code, row in live.items():
+                dest = current.setdefault(code, {})
+                for factor, value in row.items():
+                    # 正式收盘值（包括 0/null）优先，盘中只补未入库项。
+                    dest.setdefault(factor, value)
+    except (duckdb.Error, sqlite3.Error, OSError, ValueError) as exc:
+        raise MarketDataError(f"新增信号数据读取失败：{exc}") from exc
+    if not any(item.get("value") is not None for row in current.values() for item in row.values()):
+        hint = "收盘结果尚未就绪" if closed else "当前实时信号尚未计算或本轮未计算所选信号"
+        raise MarketDataNotFoundError(f"{day} {hint}，请稍后重试")
+    names = {row["code"]: row["name"] for row in _load_stock_universe_records()}
+    stocks, unknown_previous = [], 0
+    for code, row in current.items():
+        hits = [{"key": factor, **row[factor]} for factor in selected
+                if row.get(factor, {}).get("value") is not None and row[factor]["value"] > 0]
+        if not hits:
+            continue
+        old = previous.get(code, {})
+        if any(old.get(factor, {}).get("value") is not None and old[factor]["value"] > 0 for factor in selected):
+            continue
+        if any(old.get(factor, {}).get("value") is None for factor in selected):
+            unknown_previous += 1
+            continue
+        stocks.append({"htsc_code": code, "stock_name": names.get(code, ""), "signals": hits})
+    return {"day": day, "baseline_day": baseline_day, "selected_signals": selected,
+            "stocks": sorted(stocks, key=lambda row: row["htsc_code"]), "meta": {
+                "mode": "close" if closed else "realtime", "round_id": meta.get("round_id"),
+                "calculated_at": meta.get("calc_finished_at"),
+                "unknown_previous_count": unknown_previous,
+                "unavailable_current_signals": [factor for factor in selected
+                    if not any(row.get(factor, {}).get("value") is not None for row in current.values())],
+            }}
+
+
+def _query_intraday_signal_fallback(
+    code: str, factor: str, time_ts: int, from_ts: int | None = None, limit: int | None = None,
+    excluded_times: set[int] | None = None,
+) -> dict[str, Any] | None:
+    """仅当天可使用盘中末值；历史快照留档，不参与历史因子补缺。"""
+    lower = _utc_day_start_ts(time_ts) if from_ts is None else int(from_ts)
+    anchor = _current_intraday_day_ts()
+    if not lower <= anchor <= time_ts or (excluded_times and anchor in excluded_times):
+        return None
+    snapshot = _query_intraday_factor_snapshot_fallback(code, anchor)
+    if snapshot is None:
+        return None
+    resolved = _resolve_factor_column_name(factor, set(snapshot["factors"]))
+    if resolved is None:
+        return None
+    signals = [{"time": anchor, "value": snapshot["factors"][resolved]}]
+    metadata = {**snapshot["meta"], "factor": factor, "resolved_factor": resolved,
+                "quote_cutoff_time": snapshot["meta"]["factor_quote_times"][resolved]}
+    metadata.update(last_signal_time=anchor, has_new_data=True, row_count=1,
+                    **{"from": from_ts, "to": time_ts})
+    return {"signals": signals, "meta": metadata}
 
 
 def _effective_couple_component(raw: Any) -> float:
@@ -2395,7 +2579,9 @@ def _fetch_factor_couple_daily_map(
         to_ts,
     )
     if not partition_paths:
-        return {}
+        fallback = _query_intraday_signal_fallback(code, resolved_factor_name, to_ts, from_ts)
+        return {int(point["time"]): _effective_couple_component(point["value"])
+                for point in fallback["signals"]} if fallback else {}
     sql = _build_signal_sql_chronological_limited(len(partition_paths), FACTOR_COUPLE_MAX_DAILY_ROWS)
     query_args: list[Any] = [
         *partition_paths,
@@ -2414,6 +2600,11 @@ def _fetch_factor_couple_daily_map(
     for row in rows:
         signal_time = int(row[0])
         by_time[signal_time] = _effective_couple_component(row[1])
+    fallback = _query_intraday_signal_fallback(
+        code, resolved_factor_name, to_ts, from_ts, excluded_times=set(by_time))
+    if fallback:
+        for point in fallback["signals"]:
+            by_time[int(point["time"])] = _effective_couple_component(point["value"])
     return by_time
 
 
@@ -3655,6 +3846,10 @@ def list_signal_factors(
     )
     factor_labels = _build_factor_display_label_map(factors)
     factor_labels.update(catalog.get("factor_labels", {}))
+    # D28：展示名称明确事后性质；英文ID和旧中文查询别名保持稳定。
+    for v2_name in ("v2_signal_peak_valley", "V2信号波峰波谷"):
+        if v2_name in factors:
+            factor_labels[v2_name] = "V2信号波峰波谷（事后标记，含后续行情）"
     return {
         "factors": factors,
         "groups": catalog.get("groups", []),
@@ -4086,7 +4281,7 @@ def query_market_signal(
         if os.path.exists(path)
     ]
     if not signal_storage_paths:
-        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts)
+        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts, params.from_ts, params.limit)
         if fallback is not None:
             return fallback
         raise MarketDataNotFoundError(f"因子数据根目录不存在: {resolved_base_path}")
@@ -4098,7 +4293,7 @@ def query_market_signal(
             factor_name, base_path, force_refresh=True
         )
         if resolved_factor_name is None:
-            fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts)
+            fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts, params.from_ts, params.limit)
             if fallback is not None:
                 return fallback
             raise MarketDataValidationError(f"factor 不存在: {factor_name}")
@@ -4110,7 +4305,7 @@ def query_market_signal(
         params.to_ts,
     )
     if not partition_paths:
-        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts)
+        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts, params.from_ts, params.limit)
         if fallback is not None:
             return fallback
         raise MarketDataNotFoundError("目标时间范围内未找到对应因子分区")
@@ -4137,44 +4332,35 @@ def query_market_signal(
         signal_time = int(row[0])
         dedup_by_time[signal_time] = {
             "time": signal_time,
-            "value": float(row[1]) if row[1] is not None else 0.0,
+            "value": float(row[1]) if row[1] is not None and math.isfinite(float(row[1])) else None,
         }
 
     signals = [dedup_by_time[t] for t in sorted(dedup_by_time)]
     if not signals:
-        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts)
+        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts, params.from_ts, params.limit)
         if fallback is not None:
             return fallback
         raise MarketDataNotFoundError("目标时间范围内未找到对应股票因子数据")
 
     intraday_meta: dict[str, Any] = {}
-    if datetime.fromtimestamp(params.to_ts).date() == datetime.now().date():
-        fallback = _query_intraday_signal_fallback(params.code, factor_name, params.to_ts)
-        if fallback is not None and fallback.get("signals"):
-            intraday_point = dict(fallback["signals"][-1])
-            intraday_time = int(intraday_point["time"])
-            intraday_day = datetime.fromtimestamp(intraday_time).date()
-            formal_has_day = any(
-                datetime.fromtimestamp(int(point["time"])).date() == intraday_day
-                for point in signals
-            )
-            query_from_day = datetime.fromtimestamp(params.from_ts).date()
-            query_to_day = datetime.fromtimestamp(params.to_ts).date()
-            if (
-                not formal_has_day
-                and query_from_day <= intraday_day <= query_to_day
-            ):
-                signals.append(intraday_point)
-                signals.sort(key=lambda point: int(point["time"]))
-                signals = signals[-params.limit:]
-                fallback_meta = dict(fallback.get("meta", {}))
-                intraday_meta = {
-                    "source": "formal_with_intraday",
-                    "provisional": True,
-                    "quote_cutoff_time": fallback_meta.get("quote_cutoff_time"),
-                    "round_id": fallback_meta.get("round_id"),
-                    "intraday_base_path": fallback_meta.get("base_path"),
-                }
+    fallback = _query_intraday_signal_fallback(
+        params.code, factor_name, params.to_ts, params.from_ts, params.limit,
+        excluded_times={int(point["time"]) for point in signals})
+    if fallback is not None:
+        formal_times = {int(point["time"]) for point in signals}
+        additions = [point for point in fallback["signals"] if int(point["time"]) not in formal_times]
+        signals = sorted(signals + additions, key=lambda point: int(point["time"]))[-params.limit:]
+        retained_times = {int(point["time"]) for point in signals}
+        provisional_times = [int(point["time"]) for point in additions if int(point["time"]) in retained_times]
+        if provisional_times:
+            fallback_meta = fallback["meta"]
+            intraday_meta = {
+                "source": "formal_with_intraday", "provisional": True,
+                "provisional_times": provisional_times,
+                "quote_cutoff_time": fallback_meta.get("quote_cutoff_time"),
+                "round_id": fallback_meta.get("round_id"),
+                "intraday_base_path": fallback_meta.get("base_path"),
+            }
 
     latest_time = signals[-1]["time"] if signals else None
     has_new_data = False
@@ -4439,14 +4625,14 @@ def _query_sector_model_snapshot_values(
     time_ts: int,
     factor_names: list[str],
     factor_map: dict[str, str],
-) -> dict[str, float]:
+) -> dict[str, float | None]:
     """按宽表文件批量读取峰谷模型在某个交易日的因子值。"""
     by_path: dict[str, list[str]] = {}
     for name in factor_names:
         source = factor_map.get(name)
         if source:
             by_path.setdefault(source, []).append(name)
-    result: dict[str, float] = {}
+    result: dict[str, float | None] = {}
     conn = duckdb.connect(database=":memory:")
     try:
         for source_path, names in by_path.items():
@@ -4464,13 +4650,15 @@ def _query_sector_model_snapshot_values(
                 LIMIT 1
             """
             row = conn.execute(sql, [source_path, code, time_ts]).fetchone()
+            if row is None:
+                continue
             for idx, name in enumerate(names):
                 raw_value = row[idx] if row is not None and idx < len(row) else None
                 try:
-                    value = float(raw_value) if raw_value is not None else 0.0
+                    value = float(raw_value) if raw_value is not None else None
                 except (TypeError, ValueError):
-                    value = 0.0
-                result[name] = value if math.isfinite(value) else 0.0
+                    value = None
+                result[name] = value if value is not None and math.isfinite(value) else None
     except duckdb.Error as exc:
         raise MarketDataError(f"峰谷模型因子快照查询失败: {exc}") from exc
     finally:
@@ -4587,30 +4775,8 @@ def query_market_factor_snapshot(
         if not selected_factors:
             raise MarketDataNotFoundError("该分组下没有可用因子")
 
-    intraday_fallback = _query_intraday_factor_snapshot_fallback(parsed_code, parsed_time)
-    if intraday_fallback is not None and datetime.fromtimestamp(parsed_time).date() == datetime.now().date():
-        formal_has_day = False
-        conn = duckdb.connect(database=":memory:")
-        try:
-            for factor_name in selected_factors:
-                factor_base_path, _ = _resolve_signal_factor_storage(factor_name, base_path)
-                paths = _build_factor_partition_paths(factor_base_path, factor_name, parsed_time, parsed_time)
-                if not paths:
-                    continue
-                placeholders = ", ".join(["?"] * len(paths))
-                row = conn.execute(
-                    f"SELECT 1 FROM read_parquet([{placeholders}], union_by_name=true) WHERE UPPER(TRIM(CAST(htsc_code AS VARCHAR)))=UPPER(?) AND CAST(time AS DATE)=CAST(? AS DATE) LIMIT 1",
-                    [*paths, parsed_code, datetime.fromtimestamp(parsed_time).strftime("%Y-%m-%d")],
-                ).fetchone()
-                if row:
-                    formal_has_day = True
-                    break
-        finally:
-            conn.close()
-        if not formal_has_day:
-            return intraday_fallback
-
-    factors: dict[str, float] = {}
+    factors: dict[str, float | None] = {}
+    factor_sources: dict[str, str] = {}
     sector_model_names = [name for name in selected_factors if name in sector_model_factor_map]
     if sector_model_names:
         factors.update(
@@ -4634,7 +4800,7 @@ def query_market_factor_snapshot(
                 parsed_time,
             )
             if not partition_paths:
-                factors[factor_name] = 0.0
+                factors[factor_name] = None
                 continue
 
             path_placeholders = ", ".join(["?"] * len(partition_paths))
@@ -4663,16 +4829,47 @@ def query_market_factor_snapshot(
             except duckdb.Error as exc:
                 raise MarketDataError(f"DuckDB 因子快照查询失败: {exc}") from exc
 
+            if row is not None:
+                factor_sources[factor_name] = "formal"
             raw_value = row[0] if row else None
             try:
-                value = float(raw_value) if raw_value is not None else 0.0
+                value = float(raw_value) if raw_value is not None else None
             except (TypeError, ValueError):
-                value = 0.0
-            if value != value:  # NaN
-                value = 0.0
-            factors[factor_name] = value
+                value = None
+            factors[factor_name] = value if value is not None and math.isfinite(value) else None
     finally:
         conn.close()
+
+    for name in sector_model_names:
+        if name in factors:
+            factor_sources[name] = "formal"
+    intraday_fallback = None
+    if any(name not in factor_sources for name in selected_factors):
+        intraday_fallback = _query_intraday_factor_snapshot_fallback(parsed_code, parsed_time)
+    intraday_values = intraday_fallback["factors"] if intraday_fallback else {}
+    factor_quote_times = {}
+    factor_calculated_times = {}
+    for name in selected_factors:
+        if name in factor_sources:
+            continue
+        resolved = _resolve_factor_column_name(name, set(intraday_values))
+        if resolved is not None:
+            factors[name] = intraday_values[resolved]
+            factor_sources[name] = "intraday"
+            factor_quote_times[name] = intraday_fallback["meta"]["factor_quote_times"][resolved]
+            factor_calculated_times[name] = intraday_fallback["meta"]["factor_calculated_times"][resolved]
+        else:
+            factors.setdefault(name, None)
+            factor_sources[name] = "missing"
+    provisional = any(value == "intraday" for value in factor_sources.values())
+    source = ("formal_with_intraday" if "formal" in factor_sources.values() else "intraday_snapshot") if provisional else "formal"
+    extra_meta = {}
+    if provisional:
+        extra_meta = {key: intraday_fallback["meta"].get(key) for key in ("quote_cutoff_time", "round_id")}
+        extra_meta["intraday_base_path"] = intraday_fallback["meta"]["base_path"]
+        extra_meta.update(factor_quote_times=factor_quote_times, factor_calculated_times=factor_calculated_times,
+                          quote_cutoff_time=max(factor_quote_times.values()),
+                          quote_start_time=min(factor_quote_times.values()))
 
     return {
         "time": parsed_time,
@@ -4686,6 +4883,9 @@ def query_market_factor_snapshot(
             "total_factor_count": len(available_factors),
             "base_path": resolved_base_path,
             "server_time": int(time.time()),
+            "source": source, "provisional": provisional, "factor_sources": factor_sources,
+            "missing_factors": [name for name, origin in factor_sources.items() if origin == "missing"],
+            **extra_meta,
         },
     }
 

@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "version": "20261119_d31_announcements_cash_v2",
+  "purpose": "保留供应商raw，按正式公告修正技术因子的等比后复权输入；不直接调整真实持股数量",
+  "factor_history_protected_through": "2026-04-30",
+  "records": [
+    {
+      "htsc_code": "000796.SZ",
+      "effective_date": "2023-12-20",
+      "previous_close": 4.08,
+      "official_reference_price": 3.93,
+      "known_vendor_dr": 2.0,
+      "source_decimal_places": 6,
+      "approved_at": "2026-11-19",
+      "approval": "用户：可以的，按照公告的进行修改",
+      "source_title": "凯撒旅业2023-128重整除权及复牌公告，第1—2页",
+      "source_url": "https://disc.static.szse.cn/disc/disk03/finalpage/2023-12-19/e2f2beff-a10b-467e-9540-9f711f566133.PDF",
+      "source_sha256": "ad8c39a6916a866ec07ef42836d7febc33f2b2ea59f407b7143ed2c32353539a"
+    },
+    {
+      "htsc_code": "002647.SZ",
+      "effective_date": "2025-03-13",
+      "previous_close": 5.96,
+      "official_reference_price": 5.25,
+      "known_vendor_dr": 2.020338,
+      "source_decimal_places": 6,
+      "approved_at": "2026-11-19",
+      "approval": "用户：可以的，按照公告的进行修改",
+      "source_title": "中信证券关于仁东控股除权参考价的专项意见，第3页",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2025-03-13/1222777927.PDF",
+      "source_sha256": "8d492db39df47c7f787a8342b0cb1943b973ffc0f8e4348c51912060f7d7bf18"
+    },
+    {
+      "htsc_code": "000882.SZ",
+      "effective_date": "2020-07-17",
+      "reference_kind": "cash_dividend_theoretical_unrounded",
+      "previous_close": "2.04",
+      "cash_dividend_per_share": "0.005",
+      "calculated_reference_price": "2.035",
+      "known_vendor_dr": 1.0,
+      "source_decimal_places": 6,
+      "approved_at": "2026-11-19",
+      "approval": "用户：采用公告现金、保留小数的倍率（推荐）",
+      "source_title": "华联股份年度分红派息实施公告；参考价由未复权前收盘减税前每股现金推算，非公告直接报价",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2020-07-11/1208023907.PDF",
+      "source_sha256": "746b30d453a0aee3eebf66c91051445f87c5a1b5d5fabd71c5397cd7127f3591",
+      "previous_close_source": "D:/database/stock_basic_data_daily/year=2020/month=07/merged.parquet",
+      "scope_note": "仅已批准两笔普通现金事件；旧因子不回写，筹码状态按D13另行确认"
+    },
+    {
+      "htsc_code": "000882.SZ",
+      "effective_date": "2021-07-16",
+      "reference_kind": "cash_dividend_theoretical_unrounded",
+      "previous_close": "1.73",
+      "cash_dividend_per_share": "0.003",
+      "calculated_reference_price": "1.727",
+      "known_vendor_dr": 1.0,
+      "source_decimal_places": 6,
+      "approved_at": "2026-11-19",
+      "approval": "用户：采用公告现金、保留小数的倍率（推荐）",
+      "source_title": "华联股份年度分红派息实施公告；参考价由未复权前收盘减税前每股现金推算，非公告直接报价",
+      "source_url": "https://static.cninfo.com.cn/finalpage/2021-07-10/1210455230.PDF",
+      "source_sha256": "53285c15259f8227848099374f11802f461c439656a0d554583ce365025c49ac",
+      "previous_close_source": "D:/database/stock_basic_data_daily/year=2021/month=07/merged.parquet",
+      "scope_note": "仅已批准两笔普通现金事件；旧因子不回写，筹码状态按D13另行确认"
+    }
+  ]
+}

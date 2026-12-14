@@ -1,4 +1,10 @@
 *.parquet
+# Small lookup and regression fixture needed in fresh checkouts.
+!/全市场股票代码/universe.parquet
+!/实盘环境/testdata/preopen_prior_real_bar_axis.parquet
+/.model-password.sha256
+.env
+.env.local
 .venv/
 venv/
 __pycache__/

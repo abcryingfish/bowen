@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import http.client
 import ipaddress
 import json
@@ -12,12 +14,23 @@ import sys
 import time
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 
 WEB_ROOT = Path(__file__).resolve().parent
 PROJECT_ROOT = WEB_ROOT.parent
 API_PREFIX = "/api/intraday-signals"
+# 外网站点可能将 /api/ 整体交给 8000；只读状态跟随页面走 8086。
+STATUS_PATH = "/intraday-signals/status"
+MODEL_UNLOCK_PATH = "/quant-models/unlock"
+IKA_NOTES_PREFIX = "/ika-notes/"
+MODEL_VIEWS = {"market-ep": PROJECT_ROOT / "量化模型详情" / "market-ep.html"}
+# Keep the local model password digest outside the static web root and Git.
+MODEL_PASSWORD_FILE = PROJECT_ROOT / ".model-password.sha256"
+try:
+    MODEL_PASSWORD_DIGEST = MODEL_PASSWORD_FILE.read_text(encoding="ascii").strip()
+except (OSError, UnicodeError):
+    MODEL_PASSWORD_DIGEST = ""
 ROUTES = {
     "/status": "GET", "/start": "POST", "/stop": "POST",
     "/market/start": "POST", "/market/stop": "POST", "/signals/selection": "POST",
@@ -29,17 +42,18 @@ class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, *, directory=WEB_ROOT, intraday_port=8091):
+    def __init__(self, address, *, directory=WEB_ROOT, intraday_port=8091, handler=None, notes_origin_port=None):
         self.directory = str(directory)
         self.intraday_port = intraday_port
-        super().__init__(address, WebHandler)
+        self.notes_origin_port = notes_origin_port
+        super().__init__(address, handler or WebHandler)
 
 
 class WebHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=args[2].directory, **kwargs)
 
-    def _can_control(self) -> bool:
+    def _can_control(self, *, origin_port=None) -> bool:
         # 不信任转发头：局域网访问、外部域名和反向代理访问均只读。
         try:
             if not ipaddress.ip_address(self.client_address[0]).is_loopback:
@@ -49,15 +63,21 @@ class WebHandler(SimpleHTTPRequestHandler):
         host = self.headers.get("Host", "")
         allowed = {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
         origin = self.headers.get("Origin")
-        return host in allowed and (not origin or origin == f"http://{host}")
+        if host not in allowed:
+            return False
+        if not origin or origin == f"http://{host}":
+            return True
+        return origin_port is not None and origin == f"http://{host.split(':', 1)[0]}:{origin_port}"
 
-    def _json(self, status, payload, *, head=False):
+    def _json(self, status, payload, *, head=False, headers=None):
         data = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         if not head:
             try:
@@ -67,7 +87,7 @@ class WebHandler(SimpleHTTPRequestHandler):
 
     def _proxy(self, *, head=False):
         parsed = urlsplit(self.path)
-        path = parsed.path[len(API_PREFIX):]
+        path = "/status" if parsed.path == STATUS_PATH else parsed.path[len(API_PREFIX):]
         method = "GET" if head else self.command
         if path not in ROUTES:
             self._json(404, {"error": "盘中信号接口不存在"}, head=head)
@@ -110,25 +130,112 @@ class WebHandler(SimpleHTTPRequestHandler):
             connection.close()
 
     def do_GET(self):
-        if urlsplit(self.path).path.startswith(API_PREFIX + "/"):
+        path = urlsplit(self.path).path
+        if path in ("/ths-881/curves", "/ths-secondary/curves"):
+            from ths_secondary_curve import sector_curves
+            params = parse_qs(urlsplit(self.path).query)
+            try:
+                result = sector_curves(
+                    *(params.get(key, [""])[0] for key in ("stock", "interval", "from", "to")),
+                    prefix="881" if path == "/ths-881/curves" else "884",
+                )
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+            except (OSError, KeyError, RuntimeError) as exc:
+                self._json(503, {"error": f"读取同花顺板块成分失败：{exc}"})
+            else:
+                self._json(200, result)
+        elif path.startswith(IKA_NOTES_PREFIX):
+            from ika_notes import serve
+            serve(self)
+        elif path == STATUS_PATH or path.startswith(API_PREFIX + "/"):
             self._proxy()
         else:
             super().do_GET()
 
     def do_HEAD(self):
-        if urlsplit(self.path).path.startswith(API_PREFIX + "/"):
+        path = urlsplit(self.path).path
+        if path.startswith(IKA_NOTES_PREFIX):
+            from ika_notes import serve
+            serve(self)
+        elif path == STATUS_PATH or path.startswith(API_PREFIX + "/"):
             self._proxy(head=True)
         else:
             super().do_HEAD()
 
+    def _unlock_model(self):
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096 or self.headers.get("Transfer-Encoding"):
+                raise ValueError
+            self.connection.settimeout(10)
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if not isinstance(payload, dict) or not all(isinstance(payload.get(key), str) for key in ("model", "password")):
+                raise ValueError
+            digest = hashlib.sha256(payload["password"].encode("utf-8")).hexdigest()
+        except (ValueError, OSError, RecursionError):
+            self._json(400, {"error": "解锁请求无效"})
+            return
+        if len(MODEL_PASSWORD_DIGEST) != 64:
+            self._json(503, {"error": "本机尚未正确配置模型密码，请查看项目 README.md"})
+            return
+        if not hmac.compare_digest(digest, MODEL_PASSWORD_DIGEST):
+            self._json(403, {"error": "密码错误，请重新输入"})
+            return
+        view = MODEL_VIEWS.get(payload["model"])
+        if view is None:
+            self._json(404, {"error": "模型不存在"})
+            return
+        try:
+            html = view.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            self._json(503, {"error": "模型详情暂时无法读取"})
+            return
+        self._json(200, {"html": html})
+
     def do_POST(self):
-        if urlsplit(self.path).path.startswith(API_PREFIX + "/"):
+        path = urlsplit(self.path).path
+        if path.startswith(IKA_NOTES_PREFIX):
+            from ika_notes import serve
+            serve(self)
+        elif path in ("/local-research/chat", "/local-research/model-test"):
+            from local_research_chat import answer_chat, verify_model
+            if path.endswith("/model-test") and not self._can_control():
+                self._json(403, {"error": "请在本机 8086 页面添加模型配置"})
+                return
+            if self.headers.get_content_type() != "application/json" or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self._json(403, {"error": "请从本站助手发送消息"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 131072 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("消息过长或请求格式无效")
+                self.connection.settimeout(12)
+                payload = json.loads(self.rfile.read(length))
+                answer = verify_model(payload) if path.endswith("/model-test") else answer_chat(payload, self.server.intraday_port)
+            except (ValueError, UnicodeError, RecursionError) as exc:
+                self._json(400, {"error": str(exc) or "消息格式无效"})
+            except (OSError, RuntimeError, http.client.HTTPException) as exc:
+                self._json(503, {"error": str(exc) or "本地助手暂时无法回复"})
+            else:
+                self._json(200, answer)
+        elif path == MODEL_UNLOCK_PATH:
+            self._unlock_model()
+        elif path.startswith(API_PREFIX + "/"):
             self._proxy()
         else:
             self._json(404, {"error": "接口不存在"})
 
+    def do_OPTIONS(self):
+        if urlsplit(self.path).path.startswith(IKA_NOTES_PREFIX):
+            from ika_notes import serve
+            serve(self)
+        else:
+            self.send_error(501, "Unsupported method")
+
     def end_headers(self):
-        if not urlsplit(self.path).path.startswith(API_PREFIX + "/"):
+        path = urlsplit(self.path).path
+        if path not in (STATUS_PATH, MODEL_UNLOCK_PATH) and not path.startswith((API_PREFIX + "/", IKA_NOTES_PREFIX)):
             self.send_header("Cache-Control", "no-cache")
         super().end_headers()
 
@@ -178,6 +285,7 @@ def main():
     parser.add_argument("--bind", default="0.0.0.0")
     parser.add_argument("--intraday-port", type=int, default=8091)
     parser.add_argument("--no-start-intraday", action="store_true")
+    parser.add_argument("--ika-notes-from-port", type=int, help="允许另一个本机主站端口使用笔记接口")
     parser.add_argument("--open-browser", action="store_true")
     args = parser.parse_args()
     page_url = f"http://127.0.0.1:{args.port}/盘中信号/index.html"
@@ -195,7 +303,8 @@ def main():
         finally:
             connection.close()
     # 先绑定主站端口，避免重复启动主站时误启动后台任务。
-    with WebServer((args.bind, args.port), intraday_port=args.intraday_port) as server:
+    with WebServer((args.bind, args.port), intraday_port=args.intraday_port,
+                   notes_origin_port=args.ika_notes_from_port) as server:
         if not args.no_start_intraday:
             ensure_intraday_service(args.intraday_port)
         print(f"[READY] http://127.0.0.1:{server.server_port}/盘中信号/index.html", flush=True)

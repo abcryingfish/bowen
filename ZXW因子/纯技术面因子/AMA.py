@@ -7,6 +7,36 @@ from typing import Any
 
 import pandas as pd
 import numpy as np
+from numba import njit
+
+
+# 只有稳定的正式包名持久化JIT缓存；按文件加载的测试/审计模块不能污染它。
+@njit(cache=__name__ == "纯技术面因子.AMA")
+def _fixed_window_sample_std(values, window):
+    """逐窗口计算样本标准差；不让窗口前的累积舍入影响缓存续算。"""
+    rows, columns = values.shape
+    result = np.full((rows, columns), np.nan, dtype=np.float64)
+    for column in range(columns):
+        for end in range(window - 1, rows):
+            start = end - window + 1
+            anchor = values[start, column]
+            total = 0.0
+            valid = True
+            for row in range(start, end + 1):
+                value = values[row, column]
+                if not np.isfinite(value):
+                    valid = False
+                    break
+                total += value - anchor
+            if not valid:
+                continue
+            mean_offset = total / window
+            squared = 0.0
+            for row in range(start, end + 1):
+                deviation = (values[row, column] - anchor) - mean_offset
+                squared += deviation * deviation
+            result[end, column] = np.sqrt(squared / (window - 1))
+    return result
 
 
 # v5 使用价格相对 AMA 的滚动残差波动构造连续轨道，避免窄轨导致分数饱和。
@@ -113,7 +143,8 @@ class AMA:
         ama_line = pd.DataFrame(index=close_prices.index, columns=close_prices.columns, dtype='float64')
         
         # 初始值设置: AMAₙ = 第N期价格
-        ama_line.iloc[period] = close_prices.iloc[period]
+        if len(close_prices) > period:
+            ama_line.iloc[period] = close_prices.iloc[period]
         
         # 逐行迭代计算AMA（必须使用循环）
         # 注意: Python的循环在多列DataFrame上效率相对较高
@@ -279,7 +310,12 @@ class AMA:
         # AMA 自身动量的波动率远小于价格相对均线的实际摆动，直接用它构造
         # 轨道会让连续分数大面积饱和。改用价格残差的 20 根滚动标准差。
         del ama_volatility
-        boundary_scale = (close_prices - ama_line).rolling(window=20).std()
+        residual = close_prices - ama_line
+        boundary_scale = pd.DataFrame(
+            _fixed_window_sample_std(residual.to_numpy(dtype=np.float64), 20),
+            index=residual.index,
+            columns=residual.columns,
+        )
         upper_band = ama_line + multiplier * boundary_scale
         lower_band = ama_line - multiplier * boundary_scale
         upper_breakthrough = self._continuous_boundary_score(
@@ -776,6 +812,7 @@ def _ama_signal_frames(
     components: dict[str, pd.DataFrame],
     *,
     period: int,
+    warmup: bool = True,
 ) -> dict[str, pd.DataFrame]:
     factors = {
         **analyzer.cross_signals(close_prices, components["ama_line"]),
@@ -790,8 +827,9 @@ def _ama_signal_frames(
         ),
         **analyzer.continuous_signals(close_prices, components),
     }
-    for frame in factors.values():
-        frame.iloc[: period * 2] = 0.0
+    if warmup:
+        for frame in factors.values():
+            frame.iloc[: period * 2] = 0.0
     return factors
 
 
@@ -925,6 +963,14 @@ def commit_ama_state_cache(path: str | Path) -> Path:
         if not pending:
             return cache_path
         merged = load_ama_state_cache(cache_path)
+        pending = {code: state for code, state in pending.items()
+                   if code not in merged or pd.Timestamp(state["last_dt"]) > pd.Timestamp(merged[code]["last_dt"])
+                   or (pd.Timestamp(state["last_dt"]) == pd.Timestamp(merged[code]["last_dt"])
+                       and not _ama_state_params_match(merged[code], period=state["period"],
+                                                       fast_sc=state["fast_sc"], slow_sc=state["slow_sc"]))}
+        if not pending:
+            _AMA_PENDING_STATES.pop(key, None)
+            return cache_path
         merged.update(pending)
         rows: list[dict[str, Any]] = []
         updated_at = pd.Timestamp.now()
@@ -983,6 +1029,8 @@ def build_ama_factor_matrices_with_state(
         raise TypeError("AMA 状态续算要求 DatetimeIndex")
     close_data = close_data.copy()
     close_data.index = pd.DatetimeIndex(close_data.index).floor("D")
+    if close_data.index.has_duplicates or not close_data.index.is_monotonic_increasing:
+        raise ValueError("AMA 输入日期必须严格递增且唯一")
     analyzer = AMA()
     result = {
         name: pd.DataFrame(np.nan, index=close_data.index, columns=close_data.columns)
@@ -1035,8 +1083,21 @@ def build_ama_factor_matrices_with_state(
             index=tail_dates,
             name=code,
         )
+        overlap = valid_close.index.intersection(tail_dates)
+        if not np.allclose(valid_close.loc[overlap], tail_close.loc[overlap],
+                           rtol=1e-10, atol=1e-10, equal_nan=True):
+            raise ValueError(f"{code} AMA 缓存历史输入已改变，需要从完整历史显式重算")
+        if (tail_ama == 0.0).any():
+            # 上市初期种子仍包含原始预热零值。尾部被截取后不能再次
+            # 按局部前20根屏蔽；用确含初始锚点的上市历史重放。
+            initialized = tail_ama[tail_ama != 0.0]
+            if (initialized.empty or initialized.index[0] not in valid_close.index
+                    or valid_close.index.get_loc(initialized.index[0]) != period):
+                raise ValueError(f"{code} AMA 初始预热需要完整历史，不能从截断尾部重置")
+            bootstrap_columns.append(raw_code)
+            continue
         new_close = valid_close.loc[valid_close.index > last_dt].rename(code)
-        if new_close.empty:
+        if new_close.empty and state_only:
             continue
         combined_close = pd.concat([tail_close, new_close])
         combined_close = combined_close[~combined_close.index.duplicated(keep="last")]
@@ -1054,9 +1115,16 @@ def build_ama_factor_matrices_with_state(
                 combined_close.to_frame(name=code),
                 components,
                 period=period,
+                # 已成熟状态的尾部不是上市初期；不能再次把它的前20根归零。
+                warmup=False,
             )
+            # 最长派生窗口为20根残差波动；不足的历史行保持缺失，
+            # 缓存末日及新增日都可返回，不能只返回 date > last_dt。
+            ready_dates = combined_close.index[max(19, period):].intersection(valid_close.index).union(new_close.index)
             for name, frame in factors.items():
-                result[name].loc[new_close.index, raw_code] = frame.loc[new_close.index, code]
+                result[name].loc[ready_dates, raw_code] = frame.loc[ready_dates, code]
+        if new_close.empty:
+            continue
         new_states[code] = _state_from_series(
             code,
             combined_close,
@@ -1094,7 +1162,12 @@ def build_ama_factor_matrices_with_state(
             row_count = len(series)
             if not state_only:
                 for name, frame in factors.items():
-                    result[name].loc[series.index, raw_code] = frame[raw_code].iloc[:row_count].to_numpy()
+                    values = frame[raw_code].iloc[:row_count].to_numpy(copy=True)
+                    # D25只屏蔽首次建状态时的占位预热0；不改内部AMA种子或成熟缓存尾部。
+                    unknown_warmup = ((np.arange(row_count) < period * 2)
+                                      & (series.index > pd.Timestamp("2026-04-30")))
+                    values[unknown_warmup] = np.nan
+                    result[name].loc[series.index, raw_code] = values
             ama_series = pd.Series(
                 components["ama_line"][raw_code].iloc[:row_count].to_numpy(dtype=float),
                 index=series.index,
@@ -1110,5 +1183,11 @@ def build_ama_factor_matrices_with_state(
                 slow_sc=slow_sc,
             )
 
+    # 历史重放只返回结果，不得替换当前或更晚日期的递推种子。
+    new_states = {code: state for code, state in new_states.items()
+                  if code not in cached_states or pd.Timestamp(state["last_dt"]) > pd.Timestamp(cached_states[code]["last_dt"])
+                  or (pd.Timestamp(state["last_dt"]) == pd.Timestamp(cached_states[code]["last_dt"])
+                      and not _ama_state_params_match(cached_states[code], period=period,
+                                                      fast_sc=fast_sc, slow_sc=slow_sc))}
     _queue_ama_states(state_cache_path, new_states)
     return result

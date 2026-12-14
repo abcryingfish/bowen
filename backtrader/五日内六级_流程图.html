@@ -140,7 +140,7 @@ flowchart TD
         <li><strong>超强底</strong>：六路<strong>全部</strong> &gt; 0，且 BARSCOUNT ≥ 250。</li>
         <li><strong>强底</strong>（相关因子）：E/A/B/I 四路中至少 3 路 &gt; 0，且 K、R 成立；条件弱于超强底。</li>
         <li><strong>前端</strong>（<code>index.html</code> / <code>market_data_service.py</code>）：因子名「五日内六级」映射宽表列 <code>tdx_five_day_level6</code>；子信号列为 <code>tdx_signal_e/k/a/b/i/r</code>。</li>
-        <li><strong>与总买入信号的区别</strong>：总买入信号走 <code>总买入信号_独立全量.py</code>（MAC + KDJ + 抄底 + 筹码加分，raw≥2）；五日内六级走通达信强底口径，以<strong>超强底 + 5 日窗口</strong>为准。</li>
+        <li><strong>与次买入信号的区别</strong>：次买入信号走 <code>次买入信号_独立全量.py</code>（MAC + KDJ + 抄底 + 筹码加分，raw≥2）；五日内六级走通达信强底口径，以<strong>超强底 + 5 日窗口</strong>为准。</li>
       </ul>
     </div>
   </div>

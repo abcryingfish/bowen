@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
 import duckdb
+import numpy as np
 import pandas as pd
 
 QMT_COMPANY_ROOT = Path(r"D:\database\qmt_company_data")
@@ -34,6 +36,7 @@ def _empty_indicator_frame() -> pd.DataFrame:
             "htsc_code",
             "end_date",
             "announce_date",
+            "indicator_asof_date",
             "roe",
             "roe_5y_avg",
             "weighted_roe",
@@ -109,93 +112,88 @@ def _read_q4_roe_frame(
     ).fetchdf()
 
 
+def _normalize_q4_versions(frame: pd.DataFrame, value_columns: list[str]) -> pd.DataFrame:
+    """Keep report versions; same-day duplicates retain the last source record."""
+    columns = ["htsc_code", "end_date", "announce_date", *value_columns]
+    if frame.empty:
+        return pd.DataFrame(columns=columns)
+    out = frame.reindex(columns=columns).copy()
+    out = out.dropna(subset=["htsc_code", "end_date", "announce_date"])
+    out["htsc_code"] = out["htsc_code"].astype(str).str.strip().str.upper()
+    for column in ("end_date", "announce_date"):
+        out[column] = pd.to_datetime(out[column], errors="coerce").dt.normalize()
+    for column in value_columns:
+        out[column] = pd.to_numeric(out[column], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    out = out.dropna(subset=["end_date", "announce_date"])
+    out = out[out["htsc_code"].ne("") & out["end_date"].dt.strftime("%m-%d").eq("12-31")]
+    return (
+        out.sort_values(["htsc_code", "announce_date", "end_date"], kind="stable")
+        .drop_duplicates(["htsc_code", "end_date", "announce_date"], keep="last")
+        .reset_index(drop=True)
+    )
+
+
 def _build_q4_indicator_frame(income_df: pd.DataFrame, roe_df: pd.DataFrame) -> pd.DataFrame:
-    if income_df.empty and roe_df.empty:
+    """Advance known annual-report versions by announcement event, never by final version.
+
+    announce_date preserves the current report's source date. indicator_asof_date
+    is the availability date of the derived values, including older dependencies
+    revised later. Neither date establishes an intraday publication timestamp.
+    """
+    income = _normalize_q4_versions(income_df, ["revenue"])
+    roe = _normalize_q4_versions(roe_df, ["equity_roe", "net_roe", "du_return_on_equity"])
+    events: list[tuple] = []
+    for code, report, announced, revenue in income.itertuples(index=False, name=None):
+        events.append((code, announced, report, "income", revenue, np.nan))
+    for code, report, announced, equity, net, dupont in roe.itertuples(index=False, name=None):
+        value = next((v for v in (equity, net, dupont) if pd.notna(v)), np.nan)
+        events.append((code, announced, report, "roe", value, net))
+    if not events:
         return _empty_indicator_frame()
+    events.sort(key=lambda event: (event[0], event[1], event[2], event[3]))
 
-    income = income_df.copy()
-    if not income.empty:
-        income["htsc_code"] = income["htsc_code"].astype(str).str.strip().str.upper()
-        income["end_date"] = pd.to_datetime(income["end_date"], errors="coerce").dt.normalize()
-        income["announce_date"] = pd.to_datetime(income["announce_date"], errors="coerce").dt.normalize()
-        income["revenue"] = pd.to_numeric(income["revenue"], errors="coerce")
-        income = income.dropna(subset=["htsc_code", "end_date", "announce_date"])
-        income = (
-            income.sort_values(["htsc_code", "end_date", "announce_date"])
-            .drop_duplicates(["htsc_code", "end_date"], keep="last")
-            .reset_index(drop=True)
-        )
-        previous = income[["htsc_code", "end_date", "revenue"]].copy()
-        previous["end_date"] = previous["end_date"] + pd.DateOffset(years=1)
-        previous = previous.rename(columns={"revenue": "previous_revenue"})
-        income = income.merge(previous, on=["htsc_code", "end_date"], how="left")
-        income["oper_revenue_yoy"] = (
-            (income["revenue"] - income["previous_revenue"])
-            / income["previous_revenue"].abs()
-            * 100.0
-        )
-    else:
-        income = pd.DataFrame(columns=["htsc_code", "end_date", "announce_date", "oper_revenue_yoy"])
+    records: list[dict[str, Any]] = []
+    for code, stock_events in groupby(events, key=lambda event: event[0]):
+        known_income: dict[pd.Timestamp, tuple] = {}
+        known_roe: dict[pd.Timestamp, tuple] = {}
+        current_report = None
+        for asof_date, daily_events in groupby(stock_events, key=lambda event: event[1]):
+            # Apply all records from both sources before deriving this date's values.
+            for _, announced, report, source, value, cut in daily_events:
+                if source == "income":
+                    known_income[report] = (announced, value)
+                else:
+                    known_roe[report] = (announced, value, cut)
+                if current_report is None or report > current_report:
+                    current_report = report
 
-    roe = roe_df.copy()
-    if not roe.empty:
-        roe["htsc_code"] = roe["htsc_code"].astype(str).str.strip().str.upper()
-        roe["end_date"] = pd.to_datetime(roe["end_date"], errors="coerce").dt.normalize()
-        roe["announce_date"] = pd.to_datetime(roe["announce_date"], errors="coerce").dt.normalize()
-        roe["roe"] = pd.to_numeric(roe["equity_roe"], errors="coerce")
-        roe["roe"] = roe["roe"].combine_first(pd.to_numeric(roe["net_roe"], errors="coerce"))
-        roe["roe"] = roe["roe"].combine_first(pd.to_numeric(roe["du_return_on_equity"], errors="coerce"))
-        roe["cut_roe"] = pd.to_numeric(roe["net_roe"], errors="coerce")
-        roe = roe.dropna(subset=["htsc_code", "end_date", "announce_date"])
-        roe = (
-            roe.sort_values(["htsc_code", "end_date", "announce_date"])
-            .drop_duplicates(["htsc_code", "end_date"], keep="last")
-            .reset_index(drop=True)
-        )
-        roe["roe_5y_avg"] = (
-            roe.groupby("htsc_code")["roe"]
-            .transform(lambda s: s.rolling(window=5, min_periods=3).mean())
-        )
-    else:
-        roe = pd.DataFrame(columns=["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "cut_roe"])
+            inc = known_income.get(current_report)
+            current_roe = known_roe.get(current_report)
+            previous = known_income.get(current_report - pd.DateOffset(years=1))
+            growth = np.nan
+            if inc is not None and previous is not None and previous[1] != 0:
+                growth = (inc[1] - previous[1]) / abs(previous[1]) * 100.0
 
-    if income.empty:
-        indicator = roe[
-            ["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "cut_roe"]
-        ].copy()
-        indicator["oper_revenue_yoy"] = pd.NA
-        indicator["weighted_roe"] = pd.NA
-        return indicator[
-            ["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "weighted_roe", "cut_roe", "oper_revenue_yoy"]
-        ].sort_values(["htsc_code", "announce_date", "end_date"]).reset_index(drop=True)
-
-    if roe.empty:
-        indicator = income[
-            ["htsc_code", "end_date", "announce_date", "oper_revenue_yoy"]
-        ].copy()
-        indicator["roe"] = pd.NA
-        indicator["roe_5y_avg"] = pd.NA
-        indicator["weighted_roe"] = pd.NA
-        indicator["cut_roe"] = pd.NA
-        return indicator[
-            ["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "weighted_roe", "cut_roe", "oper_revenue_yoy"]
-        ].sort_values(["htsc_code", "announce_date", "end_date"]).reset_index(drop=True)
-
-    indicator = income[["htsc_code", "end_date", "announce_date", "oper_revenue_yoy"]].merge(
-        roe[["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "cut_roe"]],
-        on=["htsc_code", "end_date"],
-        how="outer",
-        suffixes=("_income", "_roe"),
-    )
-    if indicator.empty:
-        return _empty_indicator_frame()
-    indicator["announce_date"] = indicator["announce_date_income"].combine_first(
-        indicator["announce_date_roe"]
-    )
-    indicator["weighted_roe"] = pd.NA
-    return indicator[
-        ["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "weighted_roe", "cut_roe", "oper_revenue_yoy"]
-    ].sort_values(["htsc_code", "announce_date", "end_date"]).reset_index(drop=True)
+            average_roe = np.nan
+            if current_roe is not None:
+                # Preserve the original last-five-reports / at-least-three-values definition.
+                annual_values = pd.Series(
+                    [known_roe[period][1] for period in sorted(known_roe) if period <= current_report],
+                    dtype="float64",
+                )
+                average_roe = annual_values.rolling(window=5, min_periods=3).mean().iloc[-1]
+            records.append({
+                "htsc_code": code,
+                "end_date": current_report,
+                "announce_date": inc[0] if inc is not None else current_roe[0],
+                "indicator_asof_date": asof_date,
+                "roe": current_roe[1] if current_roe is not None else np.nan,
+                "roe_5y_avg": average_roe,
+                "weighted_roe": np.nan,
+                "cut_roe": current_roe[2] if current_roe is not None else np.nan,
+                "oper_revenue_yoy": growth if np.isfinite(growth) else np.nan,
+            })
+    return pd.DataFrame.from_records(records, columns=_empty_indicator_frame().columns)
 
 
 def load_base_threshold_frames(
@@ -265,11 +263,11 @@ def load_base_threshold_frames(
             ).dt.normalize()
         else:
             indicator_df["announce_date"] = pd.NaT
-        effective_date = indicator_df["announce_date"].combine_first(indicator_df["end_date"])
+        effective_date = pd.to_datetime(indicator_df["indicator_asof_date"], errors="coerce").dt.normalize()
         indicator_df = indicator_df[effective_date <= pd.Timestamp(end_date).normalize()]
         indicator_df = _normalize_loaded_columns(
             indicator_df,
-            ["htsc_code", "end_date", "announce_date", "roe", "roe_5y_avg", "weighted_roe", "cut_roe", "oper_revenue_yoy"],
+            ["htsc_code", "end_date", "announce_date", "indicator_asof_date", "roe", "roe_5y_avg", "weighted_roe", "cut_roe", "oper_revenue_yoy"],
         )
     except Exception:
         indicator_df = _empty_indicator_frame()
@@ -322,6 +320,9 @@ def _prepare_base_frame(
         indicator["announce_date"] = pd.NaT
     effective_source = indicator["announce_date"].copy()
     effective_source = effective_source.where(effective_source.notna(), indicator["end_date"])
+    if "indicator_asof_date" in indicator.columns:
+        # A present-but-unknown availability date must not fall back to an earlier source date.
+        effective_source = pd.to_datetime(indicator["indicator_asof_date"], errors="coerce")
     indicator["effective_date"] = pd.to_datetime(
         effective_source,
         errors="coerce",
@@ -372,8 +373,8 @@ def apply_base_threshold_filter(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     out = bt_df.copy()
     if BUY_COL not in out.columns:
-        out[BUY_COL] = 0.0
-    out[BUY_COL] = pd.to_numeric(out[BUY_COL], errors="coerce").fillna(0.0)
+        out[BUY_COL] = np.nan
+    out[BUY_COL] = pd.to_numeric(out[BUY_COL], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
     raw_buy_signals = int((out[BUY_COL] >= 1.0).sum())
 
     out["time"] = (
@@ -384,12 +385,14 @@ def apply_base_threshold_filter(
     out["htsc_code"] = out["htsc_code"].astype(str).str.strip().str.upper()
     base = _prepare_base_frame(valuation_df, indicator_df)
     if base.empty:
-        out[BUY_COL] = 0.0
+        # 原买入已明确不成立时仍不买；原买入命中但财务条件未知时保留未知。
+        out[BUY_COL] = out[BUY_COL].where(out[BUY_COL] < 1.0, np.nan)
         out["total_buy_signal"] = out[BUY_COL]
         return out, {
             "raw_buy_signals": raw_buy_signals,
             "kept_buy_signals": 0,
-            "filtered_buy_signals": raw_buy_signals,
+            "filtered_buy_signals": 0,
+            "unknown_buy_signals": int(out[BUY_COL].isna().sum()),
             "matched_base_rows": 0,
         }
 
@@ -411,25 +414,32 @@ def apply_base_threshold_filter(
         pieces.append(merged)
 
     merged_out = pd.concat(pieces, ignore_index=True) if pieces else out
-    pe_values = pd.to_numeric(merged_out["pe_filter"], errors="coerce")
-    pass_mask = (
-        (pe_values > PE_MIN_THRESHOLD)
-        & (pe_values < PE_THRESHOLD)
-        & (pd.to_numeric(merged_out["pb_filter"], errors="coerce") < PB_THRESHOLD)
-        & (pd.to_numeric(merged_out["roe_filter"], errors="coerce") > ROE_THRESHOLD)
-        & (
-            pd.to_numeric(merged_out["oper_revenue_yoy_filter"], errors="coerce")
-            > OPER_REVENUE_YOY_THRESHOLD
-        )
-    )
-    merged_out[BUY_COL] = merged_out[BUY_COL].where(pass_mask, 0.0)
+    base_columns = ["pe_filter", "pb_filter", "roe_filter", "oper_revenue_yoy_filter"]
+    for col in base_columns:
+        merged_out[col] = pd.to_numeric(merged_out[col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
+    pe, pb, roe, growth = [merged_out[col] for col in base_columns]
+    conditions = [
+        ((pe > PE_MIN_THRESHOLD) & (pe < PE_THRESHOLD)).astype("boolean").mask(pe.isna(), pd.NA),
+        (pb < PB_THRESHOLD).astype("boolean").mask(pb.isna(), pd.NA),
+        (roe > ROE_THRESHOLD).astype("boolean").mask(roe.isna(), pd.NA),
+        (growth > OPER_REVENUE_YOY_THRESHOLD).astype("boolean").mask(growth.isna(), pd.NA),
+    ]
+    pass_mask = conditions[0]
+    for condition in conditions[1:]:
+        pass_mask = pass_mask & condition
+    raw_buy = merged_out[BUY_COL].copy()
+    buy_hit = (raw_buy >= 1.0).astype("boolean").mask(raw_buy.isna(), pd.NA)
+    final_hit = buy_hit & pass_mask
+    filtered_count = int(((raw_buy >= 1.0) & final_hit.eq(False).fillna(False)).sum())
+    merged_out[BUY_COL] = raw_buy.where(pass_mask.fillna(False), 0.0).mask(final_hit.isna(), np.nan)
     merged_out["total_buy_signal"] = merged_out[BUY_COL]
     kept_buy_signals = int((merged_out[BUY_COL] >= 1.0).sum())
     stats = {
         "raw_buy_signals": raw_buy_signals,
         "kept_buy_signals": kept_buy_signals,
-        "filtered_buy_signals": max(0, raw_buy_signals - kept_buy_signals),
-        "matched_base_rows": int(pass_mask.notna().sum()),
+        "filtered_buy_signals": filtered_count,
+        "unknown_buy_signals": int(merged_out[BUY_COL].isna().sum()),
+        "matched_base_rows": int(merged_out[base_columns].notna().any(axis=1).sum()),
         "thresholds": {
             "pe_gt": PE_MIN_THRESHOLD,
             "pe_lt": PE_THRESHOLD,

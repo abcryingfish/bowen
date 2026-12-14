@@ -342,7 +342,15 @@ def build_peak_valley_expost_v2_label_bundle(
         factor_key: {}
         for factor_key in V2_FACTOR_NAME_MAP.values()
     }
+    missing_input_codes = []
     for code in C.columns:
+        valid = H[code].notna() & L[code].notna() & C[code].notna()
+        if not valid.any():
+            # 宽表中的停牌/过期标的可以整列无观测；保留未知，不能当0或中断其他股票。
+            missing_input_codes.append(str(code))
+            for factor_key in factor_values:
+                factor_values[factor_key][code] = pd.Series(float("nan"), index=C.index)
+            continue
         result = annotate_peak_valley_ex_post(H[code], L[code], C[code], **kwargs)
         aligned = result.reindex(C.index)
         for factor_key in factor_values:
@@ -355,6 +363,7 @@ def build_peak_valley_expost_v2_label_bundle(
         "bundle_id": "peak_valley_expost_v2_label",
         "factor_dfs": factor_dfs,
         "factor_name_map": dict(V2_FACTOR_NAME_MAP),
+        "missing_input_codes": missing_input_codes,
     }
 
 

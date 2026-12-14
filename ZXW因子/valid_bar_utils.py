@@ -194,11 +194,10 @@ def merge_bundle_outputs(
                     merged = merged.reindex(columns=columns[columns.isin(merged.columns)])
                 else:
                     merged = merged.reindex(columns=columns)
-                if not bool(policy.get("preserve_nan", False)):
-                    merged = merged.fillna(0.0)
+                # 缺失及预热资格由因子本身决定；合并不能把未知转换为零。
                 factor_dfs[factor_name] = merged
             else:
-                factor_dfs[factor_name] = pd.DataFrame(0.0, index=index, columns=columns)
+                factor_dfs[factor_name] = pd.DataFrame(np.nan, index=index, columns=columns)
         factor_log(
             "valid_bar.merge_bundle.finish",
             bundle_idx=int(bundle_idx),
@@ -230,6 +229,8 @@ def compute_bundles_with_valid_bar(
     T: pd.DataFrame | None = None,
     valid_bar: pd.DataFrame | None = None,
     enable_bottom_cache: bool = True,
+    compact_leading: bool = False,
+    preserve_dates: bool = False,
 ) -> BundleResult:
     if valid_bar is None:
         return _call_raw_compute(
@@ -246,7 +247,30 @@ def compute_bundles_with_valid_bar(
         )
 
     valid = normalize_valid_bar(valid_bar, index=C.index, columns=C.columns)
+    if preserve_dates:
+        # 带日期种子的筹码/组合不能把真实日期换成RangeIndex后重置缓存。
+        # 相同真实日期掩码的股票仍批算；输出回填原日期轴，不推进空槽。
+        groups: dict[bytes, list[Any]] = {}
+        for col in C.columns:
+            groups.setdefault(valid[col].to_numpy(dtype=bool).tobytes(), []).append(col)
+        parts: list[BundleResult] = []
+        for group_columns in groups.values():
+            columns = pd.Index(group_columns)
+            rows = C.index[valid[columns[0]].to_numpy(dtype=bool)]
+            if not len(rows):
+                continue
+            parts.append(_call_raw_compute(raw_compute, O=O.loc[rows, columns],
+                H=H.loc[rows, columns], L=L.loc[rows, columns], C=C.loc[rows, columns],
+                V=V.loc[rows, columns], T=_slice_frame(T, rows, columns),
+                selected_bundles=selected_bundles, valid_bar=valid.loc[rows, columns],
+                enable_bottom_cache=enable_bottom_cache))
+        if parts:
+            return merge_bundle_outputs(parts, index=C.index, columns=C.columns)
     needs_compact = columns_needing_real_bar_compact(valid)
+    if compact_leading and len(valid):
+        # 无状态指标的上市前空行也不能推进递推初始化/预热计数。
+        # 带日期种子的调用方使用preserve_dates路径。
+        needs_compact = needs_compact | ((~valid.iloc[0]) & valid.any(axis=0))
     if not bool(needs_compact.any()):
         return _call_raw_compute(
             raw_compute,

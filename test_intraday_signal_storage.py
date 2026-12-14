@@ -44,14 +44,14 @@ def test_snapshot_replacement_keeps_only_last_successful_round(tmp_path):
         trading_day="2026-07-16",
         round_id=1,
         quote_cutoff_time="2026-07-16 10:00:00",
-        values=[{"htsc_code": "000001.SZ", "factor_name": "总买入信号", "value": 1.0}],
+        values=[{"htsc_code": "000001.SZ", "factor_name": "次买入信号", "value": 1.0}],
     )
     module.replace_snapshot(
         db,
         trading_day="2026-07-16",
         round_id=2,
         quote_cutoff_time="2026-07-16 10:01:00",
-        values=[{"htsc_code": "000002.SZ", "factor_name": "总买入信号", "value": 0.0}],
+        values=[{"htsc_code": "000002.SZ", "factor_name": "次买入信号", "value": 0.0}],
     )
     with sqlite3.connect(db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM snapshot_values").fetchone()[0] == 1
@@ -64,11 +64,11 @@ def test_event_writer_only_records_state_transitions(tmp_path):
     module = load_module()
     db = tmp_path / "event.sqlite"
     module.ensure_event_schema(db)
-    previous = {("000001.SZ", "总买入信号"): 0.0}
-    current = {("000001.SZ", "总买入信号"): 1.0}
+    previous = {("000001.SZ", "次买入信号"): 0.0}
+    current = {("000001.SZ", "次买入信号"): 1.0}
     assert module.append_signal_transitions(db, "2026-07-16", 1, previous, current) == 1
     assert module.append_signal_transitions(db, "2026-07-16", 2, current, current) == 0
-    assert module.append_signal_transitions(db, "2026-07-16", 3, current, {("000001.SZ", "总买入信号"): 0.0}) == 1
+    assert module.append_signal_transitions(db, "2026-07-16", 3, current, {("000001.SZ", "次买入信号"): 0.0}) == 1
     with sqlite3.connect(db) as conn:
         rows = conn.execute("SELECT event_type FROM signal_events ORDER BY id").fetchall()
     assert [row[0] for row in rows] == ["triggered", "cleared"]
@@ -113,9 +113,11 @@ def test_market_signal_fallback_reads_only_today_snapshot(tmp_path, monkeypatch)
         values=[{"htsc_code": "000001.SZ", "factor_name": "total_buy_signal", "value": 1.0, "is_final_signal": 1}],
     )
     monkeypatch.setattr(market, "INTRADAY_SIGNAL_SNAPSHOT_BASE_PATH", str(tmp_path))
+    monkeypatch.setattr(market, "WEB_FACTOR_SNAPSHOT_BASE_PATH", str(tmp_path / "web"))
+    monkeypatch.setattr(market, "SIGNAL_DAILY_BASE_PATH", str(tmp_path / "formal"))
     monkeypatch.setattr(market, "datetime", __import__("datetime").datetime)
     ts = int(time.mktime(__import__("datetime").datetime.strptime(f"{day} 14:50:00", "%Y-%m-%d %H:%M:%S").timetuple()))
-    result = market._query_intraday_signal_fallback("000001.SZ", "总买入信号", ts)
+    result = market._query_intraday_signal_fallback("000001.SZ", "次买入信号", ts)
     assert result is not None
     assert result["meta"]["source"] == "intraday_snapshot"
     assert result["meta"]["resolved_factor"] == "total_buy_signal"
@@ -124,7 +126,7 @@ def test_market_signal_fallback_reads_only_today_snapshot(tmp_path, monkeypatch)
     public_result = market.query_market_signal(
         code="000001.SZ",
         interval="1day",
-        factor="总买入信号",
+        factor="次买入信号",
         from_ts=ts - 86400,
         to_ts=ts,
         base_path=str(tmp_path / "missing_formal"),
@@ -132,7 +134,7 @@ def test_market_signal_fallback_reads_only_today_snapshot(tmp_path, monkeypatch)
     assert public_result["meta"]["source"] == "intraday_snapshot"
     snapshot_result = market._query_intraday_factor_snapshot_fallback("000001.SZ", ts)
     assert snapshot_result is not None
-    assert snapshot_result["factors"]["总买入信号"] == 1.0
+    assert snapshot_result["factors"]["total_buy_signal"] == 1.0
 
 
 def test_market_signal_appends_today_snapshot_to_formal_history(tmp_path, monkeypatch):
@@ -144,7 +146,7 @@ def test_market_signal_appends_today_snapshot_to_formal_history(tmp_path, monkey
     formal_root = tmp_path / "formal"
     formal_path = (
         formal_root
-        / "factor=总买入信号"
+        / "factor=total_buy_signal"
         / f"year={yesterday:%Y}"
         / f"month={yesterday:%m}"
         / "merged.parquet"
@@ -171,12 +173,14 @@ def test_market_signal_appends_today_snapshot_to_formal_history(tmp_path, monkey
         }],
     )
     monkeypatch.setattr(market, "INTRADAY_SIGNAL_SNAPSHOT_BASE_PATH", str(tmp_path))
+    monkeypatch.setattr(market, "WEB_FACTOR_SNAPSHOT_BASE_PATH", str(tmp_path / "web"))
+    monkeypatch.setattr(market, "SIGNAL_DAILY_BASE_PATH", str(tmp_path / "formal"))
 
     daily_time = int(today.replace(tzinfo=timezone.utc).timestamp())
     result = market.query_market_signal(
         code="000001.SZ",
         interval="1day",
-        factor="总买入信号",
+        factor="次买入信号",
         from_ts=int(time.mktime(yesterday.timetuple())),
         to_ts=daily_time,
         base_path=str(formal_root),

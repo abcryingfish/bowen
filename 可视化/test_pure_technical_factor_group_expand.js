@@ -33,8 +33,24 @@ assert.match(
 
 assert.match(
     source,
-    /isDirectoryOnlyGroup[\s\S]{0,800}factor-group-title[\s\S]{0,800}:\s*\([\s\S]{0,400}factor-snapshot-value/,
-    "无核心因子组应只渲染组名，有核心因子组才渲染摘要值",
+    /const\s+childNames\s*=\s*\(isUngrouped\s*\|\|\s*isDirectoryOnlyGroup\)[\s\S]{0,100}:\s*\[summaryCol,\s*\.\.\.group\.children\.filter\(\(c\)\s*=>\s*c\s*!==\s*summaryCol\)\]/,
+    "组的核心因子应作为组内因子项渲染",
+);
+
+const snapshotRenderStart = source.indexOf("function renderFactorSnapshotToRightPanel(");
+const snapshotRenderEnd = source.indexOf("\nfunction ", snapshotRenderStart + 1);
+assert.notEqual(snapshotRenderStart, -1, "应存在因子快照渲染函数");
+assert.notEqual(snapshotRenderEnd, -1, "应能定位因子快照渲染函数边界");
+const snapshotRenderSource = source.slice(snapshotRenderStart, snapshotRenderEnd);
+assert.match(
+    snapshotRenderSource,
+    /factor-group-title[^\n]*escapeHtml\(groupTitle\)/,
+    "组标题应仅显示组名，不显示因子数值",
+);
+assert.doesNotMatch(
+    snapshotRenderSource,
+    /factor-group-summary-row factor-snapshot-item/,
+    "组标题不应再承载因子值或因子选择行为",
 );
 
 console.log("纯技术因子组展开测试通过");

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 
@@ -13,14 +14,14 @@ def _no_sell_from_signal_to_start(
     *,
     sell_col: str,
 ) -> bool:
-    """信号日（含）至 backtest_start（不含）区间内无 strong_sell_signal >= 1。"""
-    hit = sub[
+    """只有区间内卖出条件全部已知且均未命中，才可证明没有卖出。"""
+    window = sub.loc[
         (sub["htsc_code"] == code)
         & (sub["time"] >= signal_date)
-        & (sub["time"] < start_ts)
-        & (sub[sell_col] >= 1.0)
+        & (sub["time"] < start_ts), sell_col
     ]
-    return hit.empty
+    values = pd.to_numeric(window, errors="coerce").replace([np.inf, -np.inf], np.nan)
+    return bool(values.notna().all() and (values < 1.0).all())
 
 
 def compute_backscan_initial_weights(
@@ -50,15 +51,15 @@ def compute_backscan_initial_weights(
     sub["htsc_code"] = sub["htsc_code"].astype(str).str.strip().str.upper()
     buy_col = "strong_buy_signal" if "strong_buy_signal" in sub.columns else "total_buy_signal"
     if buy_col not in sub.columns:
-        sub[buy_col] = 0.0
+        sub[buy_col] = np.nan
     else:
-        sub[buy_col] = pd.to_numeric(sub[buy_col], errors="coerce").fillna(0.0)
+        sub[buy_col] = pd.to_numeric(sub[buy_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
     sell_col = "strong_sell_signal" if "strong_sell_signal" in sub.columns else None
     if sell_col is None:
-        sub["strong_sell_signal"] = 0.0
+        sub["strong_sell_signal"] = np.nan
         sell_col = "strong_sell_signal"
     else:
-        sub[sell_col] = pd.to_numeric(sub[sell_col], errors="coerce").fillna(0.0)
+        sub[sell_col] = pd.to_numeric(sub[sell_col], errors="coerce").replace([np.inf, -np.inf], np.nan)
 
     dates = sorted(sub["time"].dropna().unique(), reverse=True)
     chosen: list[str] = []
@@ -71,7 +72,7 @@ def compute_backscan_initial_weights(
             c = str(row["htsc_code"]).strip().upper()
             if c not in code_set or c in chosen:
                 continue
-            if float(row[buy_col]) >= 1.0 and _no_sell_from_signal_to_start(
+            if pd.notna(row[buy_col]) and float(row[buy_col]) >= 1.0 and _no_sell_from_signal_to_start(
                 sub, c, d, start_ts, sell_col=sell_col
             ):
                 picks.append(c)

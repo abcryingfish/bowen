@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>总买入信号 / 总买入信号改 — 逻辑流程图</title>
+  <title>次买入信号 / 总买入信号改 — 逻辑流程图</title>
   <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
   <style>
     * {
@@ -59,10 +59,10 @@
 </head>
 <body>
   <div class="page">
-    <h1>总买入信号 / 总买入信号改 — 逻辑流程</h1>
+    <h1>次买入信号 / 总买入信号改 — 逻辑流程</h1>
     <p class="subtitle">
-      来源：<code>ZXW因子/总买入信号_独立全量.py</code> ·
-      <strong>总买入信号改</strong> = 总买入信号 ∧ 筹码单峰优
+      来源：<code>ZXW因子/次买入信号_独立全量.py</code> ·
+      <strong>总买入信号改</strong> = 次买入信号 ∧ 筹码单峰优
     </p>
 
     <div class="diagram-wrap">
@@ -74,16 +74,16 @@ flowchart TD
     B --> E{"有成交量筹码?"}
     E -->|是| F["raw = 1 + 集中总加分 + 筹码峰加分"]
     E -->|否| G["raw 最多 = 1"]
-    F --> H["总买入信号: raw &gt;= 2"]
-    G --> I["总买入信号 = 0"]
+    F --> H["次买入信号: raw &gt;= 2"]
+    G --> I["次买入信号 = 0"]
     H --> J["筹码单峰优 &gt; 0"]
     J --> K["总买入信号改 = 1"]
       </pre>
     </div>
 
     <div class="note">
-      <strong>说明：</strong>无成交量或无法计算筹码结构时，raw 最高为 1，总买入信号恒为 0。
-      总买入信号改在总买入信号为 1 的前提下，还要求筹码单峰优（收盘价 ≥ C33×0.98 等条件）成立。
+      <strong>说明：</strong>无成交量或无法计算筹码结构时，raw 最高为 1，次买入信号恒为 0。
+      总买入信号改在次买入信号为 1 的前提下，还要求筹码单峰优（收盘价 ≥ C33×0.98 等条件）成立。
     </div>
   </div>
 

@@ -165,9 +165,10 @@ class ConfigurableSignalStrategy(bt.Strategy):
             if not np.isfinite(close_px) or close_px <= 0 or total_value <= 0:
                 continue
 
-            sell_signal = self._safe_float(data.sell_signal[0], default=0.0)
-            buy_signal = self._safe_float(data.buy_signal[0], default=0.0)
-            adjusted_buy_signal = self._safe_float(data.mac_total[0], default=0.0)
+            # 未知保持NaN；只在对应条件明确命中时行动，不跳过整股或独立风控。
+            sell_signal = self._safe_float(data.sell_signal[0], default=np.nan)
+            buy_signal = self._safe_float(data.buy_signal[0], default=np.nan)
+            adjusted_buy_signal = self._safe_float(data.mac_total[0], default=np.nan)
             code = data._name
             self._update_one_year_drop_block(data, close_px)
 

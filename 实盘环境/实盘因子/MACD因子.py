@@ -83,54 +83,55 @@ if _NUMBA_AVAILABLE:
         return out
 
     @njit(cache=True, fastmath=False, parallel=True)
-    def _llv_numba(values: np.ndarray, windows: np.ndarray) -> np.ndarray:
+    def _range_extreme_numba(values: np.ndarray, windows: np.ndarray, minimum: bool) -> np.ndarray:
+        """动态窗口稀疏表查询；保留原逐项比较、NaN和相同值先出现者语义。"""
         rows, cols = values.shape
-        out = np.empty((rows, cols), dtype=np.float64)
-        out[:, :] = np.nan
+        out = np.full((rows, cols), np.nan)
+        if rows == 0:
+            return out
+        logs = np.zeros(rows+1, dtype=np.int64)
+        for r in range(2, rows+1):
+            logs[r] = logs[r//2]+1
         for c in prange(cols):
+            # 短固定窗直接扫描，避免为3/7等小窗口建立稀疏表。
+            large = False
             for r in range(rows):
-                w = int(windows[r, c])
-                if w < 1:
-                    w = 1
-                start = r - w + 1
-                if start < 0:
-                    start = 0
-                found = False
-                cur_min = 0.0
-                for k in range(start, r + 1):
-                    v = values[k, c]
-                    if not np.isnan(v):
-                        if (not found) or (v < cur_min):
-                            cur_min = v
-                            found = True
-                if found:
-                    out[r, c] = cur_min
+                if windows[r,c] > 16:
+                    large = True
+                    break
+            table = np.empty((logs[rows]+1 if large else 1, rows), dtype=np.float64)
+            if large:
+                table[0,:] = values[:,c]
+                for level in range(1, logs[rows]+1):
+                    half = 1 << (level-1)
+                    span = 1 << level
+                    for first in range(rows-span+1):
+                        a, b = table[level-1,first], table[level-1,first+half]
+                        choose_b = np.isnan(a) or (not np.isnan(b) and ((b<a) if minimum else (b>a)))
+                        table[level,first] = b if choose_b else a
+            for r in range(rows):
+                first = max(0, r-max(1,int(windows[r,c]))+1)
+                if large:
+                    level = logs[r-first+1]
+                    a, b = table[level,first], table[level,r-(1<<level)+1]
+                    choose_b = np.isnan(a) or (not np.isnan(b) and ((b<a) if minimum else (b>a)))
+                    out[r,c] = b if choose_b else a
+                else:
+                    best = np.nan
+                    for k in range(first,r+1):
+                        value = values[k,c]
+                        if not np.isnan(value) and (np.isnan(best) or ((value<best) if minimum else (value>best))):
+                            best = value
+                    out[r,c] = best
         return out
 
-    @njit(cache=True, fastmath=False, parallel=True)
+    @njit(cache=True, fastmath=False)
+    def _llv_numba(values: np.ndarray, windows: np.ndarray) -> np.ndarray:
+        return _range_extreme_numba(values, windows, True)
+
+    @njit(cache=True, fastmath=False)
     def _hhv_numba(values: np.ndarray, windows: np.ndarray) -> np.ndarray:
-        rows, cols = values.shape
-        out = np.empty((rows, cols), dtype=np.float64)
-        out[:, :] = np.nan
-        for c in prange(cols):
-            for r in range(rows):
-                w = int(windows[r, c])
-                if w < 1:
-                    w = 1
-                start = r - w + 1
-                if start < 0:
-                    start = 0
-                found = False
-                cur_max = 0.0
-                for k in range(start, r + 1):
-                    v = values[k, c]
-                    if not np.isnan(v):
-                        if (not found) or (v > cur_max):
-                            cur_max = v
-                            found = True
-                if found:
-                    out[r, c] = cur_max
-        return out
+        return _range_extreme_numba(values, windows, False)
 
     @njit(cache=True, fastmath=False, parallel=True)
     def _hhvbars_numba(values: np.ndarray, windows: np.ndarray) -> np.ndarray:
@@ -1230,9 +1231,15 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # EMA 递推、笔状态及前次背离事件不能从局部窗口重新初始化。
+    # 盘中/盘后个股的1300根收盘对齐另由既有入口负责；这里修正
+    # 普通历史/非个股及单因子补算的查询范围，保留日内形态的短窗口。
+    local_shapes = {"negative_shape_volume", "pure_negative_volume"}
+    windows = {key: (value if key in local_shapes else 50000)
+               for key, value in FACTOR_LOOKBACK_DAYS.items()}
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
     }
 

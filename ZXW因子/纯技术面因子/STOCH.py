@@ -63,7 +63,20 @@ class STOCH:
         # 所有信号名称列表
         self.all_signals = list(self.signal_strength.keys()) + self.continuous_signal_names
 
-    def get_stoch_components(self, high_prices, low_prices, close_prices, 
+    @staticmethod
+    def _window_mean(frame, period):
+        """固定局部求和顺序，防止 K/D 相等时因历史起点不同产生交叉。"""
+        period = int(period)
+        if period <= 0:
+            raise ValueError("STOCH 平滑周期必须为正整数")
+        values = frame.to_numpy(dtype=float)
+        output = np.full(values.shape, np.nan, dtype=float)
+        if len(values) >= period:
+            windows = np.lib.stride_tricks.sliding_window_view(values, period, axis=0)
+            output[period - 1:] = windows.mean(axis=-1)
+        return frame._constructor(output, index=frame.index, columns=frame.columns).__finalize__(frame)
+
+    def get_stoch_components(self, high_prices, low_prices, close_prices,
                              k_period=14, d_period=3, smooth_k=3, smooth_d=3, **kwargs):
         """计算STOCH核心组件（%K, %D）"""
         
@@ -80,11 +93,11 @@ class STOCH:
         stoch_k_raw = stoch_k_raw.replace([np.inf, -np.inf], np.nan).fillna(50.0)
         
         # 3. 计算原始%D值（%K的移动平均）
-        stoch_d_raw = stoch_k_raw.rolling(window=d_period).mean()
+        stoch_d_raw = self._window_mean(stoch_k_raw, d_period)
         
         # 4. 计算平滑后的%K和%D
-        stoch_k = stoch_k_raw.rolling(window=smooth_k).mean()  # 平滑%K
-        stoch_d = stoch_d_raw.rolling(window=smooth_d).mean()  # 平滑%D
+        stoch_k = self._window_mean(stoch_k_raw, smooth_k)  # 平滑%K
+        stoch_d = self._window_mean(stoch_d_raw, smooth_d)  # 平滑%D
         
         # 填充NaN值：由于rolling计算会产生NaN，此处选择保留NaN，让后续信号计算决定是否填充，
         # 或者在信号计算时用fillna(0)转换为无信号。这里暂不填充。

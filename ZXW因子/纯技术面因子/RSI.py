@@ -77,9 +77,9 @@ class RSI:
         
         # 7. 【新增】计算 ATR (用于价格形态判定的点数阈值)
         c_prev = close_adj.shift(1)
-        tr = pd.DataFrame(np.maximum(high_adj - low_adj, 
+        tr = close_adj._constructor(np.maximum(high_adj - low_adj,
                           np.maximum((high_adj - c_prev).abs(), (low_adj - c_prev).abs())),
-                          index=close_adj.index, columns=close_adj.columns)
+                          index=close_adj.index, columns=close_adj.columns).__finalize__(close_adj)
         atr = tr.rolling(window=rsi_period).mean()
         
         return rsi_line, rsi_sma, rsi_slope, volume_ratio, atr

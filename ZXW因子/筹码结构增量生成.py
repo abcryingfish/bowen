@@ -28,6 +28,7 @@ from 筹码结构因子 import (  # noqa: E402
     CHIP_STATE_CACHE_PATH,
     CHOUMA_AC,
     CHOUMA_MIN_D,
+    CONCENTRATION_NORM_WINDOW,
     FACTOR_NAME_MAP,
     _load_chip_state_cache,
     _save_chip_state_cache,
@@ -334,6 +335,23 @@ GROUP BY 1
         raise RuntimeError("首批校验没有找到可对照的已有筹码数据")
 
 
+def _batch_query_start(batch, state, last_dates, factor_ids, start):
+    """只有种子与所需输出均可恢复时，才允许只取状态末日后的行情。"""
+    for code in batch:
+        item = state.get(code)
+        if item is None or not _state_usable_for_incremental(item, CHOUMA_MIN_D, CHOUMA_AC):
+            return start
+        anchor = pd.Timestamp(item["last_dt"]).floor("D")
+        tail = item.get("result_tail")
+        if (len(item.get("abs_conc_tail", ())) == CONCENTRATION_NORM_WINDOW - 1
+                and not (isinstance(tail, pd.DataFrame) and anchor in tail.index)):
+            return start
+        if any(code not in last_dates.get(key, {})
+               or pd.Timestamp(last_dates[key][code]).floor("D") < anchor for key in factor_ids):
+            return start
+    return min(pd.Timestamp(state[code]["last_dt"]).floor("D") for code in batch)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="筹码结构独立状态增量生成")
     parser.add_argument("--start-date", default="2010-01-04")
@@ -385,12 +403,7 @@ def main() -> None:
         if complete:
             print(f"筹码批次跳过: {offset + 1}-{offset + len(batch)}，状态已到{end.date()}")
             continue
-        query_start = start
-        if all(
-            code in state and _state_usable_for_incremental(state[code], CHOUMA_MIN_D, CHOUMA_AC)
-            for code in batch
-        ):
-            query_start = min(pd.Timestamp(state[code]["last_dt"]).floor("D") for code in batch)
+        query_start = _batch_query_start(batch, state, last_dates, factor_ids, start)
         con = duckdb.connect(database=":memory:")
         try:
             H, L, C, V, T = _load_batch(con, batch, query_start, end)

@@ -111,11 +111,64 @@
         saveHudPos(c.left, c.top, dock);
     }
 
+    let chatFrame = null;
+    const chatOpenKey = "hong-local-chat-open-v1";
+
+    function positionChat() {
+        if (!chatFrame || chatFrame.dataset.positioned === "true") return;
+        const cluster = document.getElementById("edge-float-cluster");
+        const dockRight = !cluster || cluster.getBoundingClientRect().left > global.innerWidth / 2;
+        chatFrame.style.left = dockRight ? "12px" : "auto";
+        chatFrame.style.right = dockRight ? "auto" : "12px";
+    }
+
+    function mountChat() {
+        if (global !== global.top || chatFrame) return;
+        chatFrame = document.createElement("iframe");
+        chatFrame.id = "hong-chat-frame";
+        chatFrame.title = "博闻助手 · 本地对话";
+        chatFrame.src = "../ika/助手.html";
+        chatFrame.style.cssText = "position:fixed;bottom:12px;width:min(392px,calc(100vw - 82px));height:min(510px,calc(100dvh - 24px));border:0;background:transparent;color-scheme:normal;z-index:10052;";
+        document.body.append(chatFrame);
+        positionChat();
+    }
+
+    function unmountChat() {
+        chatFrame?.remove();
+        chatFrame = null;
+    }
+
+    function restoreChat() {
+        if (global !== global.top) return;
+        try {
+            // 升级前已有聊天或草稿的标签页也能接续；旧版关闭时会删除会话。
+            if (!global.sessionStorage.getItem(chatOpenKey) && global.sessionStorage.getItem("hong-local-chat-v1")) {
+                global.sessionStorage.setItem(chatOpenKey, "1");
+            }
+            if (global.sessionStorage.getItem(chatOpenKey) === "1") mountChat();
+            else unmountChat();
+        } catch (_) {
+            // 浏览器禁止使用会话存储时，悬浮导航仍可使用。
+        }
+    }
+
+    global.addEventListener("pageshow", restoreChat);
+    global.addEventListener("pagehide", unmountChat);
+    global.addEventListener("resize", positionChat);
+    global.addEventListener("message", event => {
+        if (chatFrame && event.source === chatFrame.contentWindow && event.origin === location.origin
+            && event.data === "hong-chat-close") {
+            unmountChat();
+            document.getElementById("edge-float-hud")?.focus();
+        }
+    });
+
     function initEdgeFloatHud(options) {
         if (global.__edgeFloatHudInitialized) {
             return;
         }
-        const pageId = (options && options.pageId) || "chart";
+        const view = global.PAGE_VIEW || (options && options.pageId) || "chart";
+        const pageId = view === "quant" ? "chart" : view;
         const cluster = document.getElementById("edge-float-cluster");
         const hud = document.getElementById("edge-float-hud");
         const menu = document.getElementById("edge-float-menu");
@@ -126,13 +179,37 @@
             return;
         }
         global.__edgeFloatHudInitialized = true;
+        hud.setAttribute("role", "button");
+        hud.tabIndex = 0;
+        hud.setAttribute("aria-label", "切换页面");
+        hud.setAttribute("aria-haspopup", "menu");
+        if (menu) hud.setAttribute("aria-controls", menu.id);
 
         const navigateFn =
             options && typeof options.onNavigate === "function"
                 ? options.onNavigate
                 : global.edgeFloatNavigateToPage;
         let drag = false;
+        let moved = false;
         let ptrId = null;
+        let hudClicks = 0;
+
+        function openChat() {
+            hideMenuImmediate();
+            if (global !== global.top) return;
+            global.sessionStorage.setItem(chatOpenKey, "1");
+            mountChat();
+        }
+
+        hud.addEventListener("dblclick", event => {
+            if (event.button !== 0 || moved) return;
+            event.preventDefault(); openChat();
+        });
+        hud.addEventListener("keydown", event => {
+            if (event.key === "Enter" && event.shiftKey) {
+                event.preventDefault(); event.stopImmediatePropagation(); openChat();
+            }
+        });
         let sx = 0;
         let sy = 0;
         let ox = 0;
@@ -147,6 +224,8 @@
             if (menu) {
                 menu.classList.remove("is-open");
                 menu.setAttribute("aria-hidden", "true");
+                menu.inert = true;
+                hud.setAttribute("aria-expanded", "false");
             }
         }
 
@@ -195,6 +274,8 @@
             }
             menu.classList.add("is-open");
             menu.setAttribute("aria-hidden", "false");
+            menu.inert = false;
+            hud.setAttribute("aria-expanded", "true");
             requestAnimationFrame(() => {
                 requestAnimationFrame(positionMenu);
             });
@@ -253,6 +334,7 @@
                 cluster.style.right = "auto";
                 cluster.style.bottom = "auto";
                 saveHudPos(left, top, dock);
+                positionChat();
                 if (menu && menu.classList.contains("is-open")) {
                     positionMenu();
                 }
@@ -368,6 +450,7 @@
             hideMenuImmediate();
             cluster.style.transition = "none";
             drag = true;
+            moved = false;
             ptrId = e.pointerId;
             hud.setPointerCapture(ptrId);
             const r = cluster.getBoundingClientRect();
@@ -383,6 +466,7 @@
                 return;
             }
             cluster.style.transition = "none";
+            if (Math.hypot(e.clientX - sx, e.clientY - sy) > 5) moved = true;
             const nx = ox + (e.clientX - sx);
             const ny = oy + (e.clientY - sy);
             const maxL = global.innerWidth - cluster.offsetWidth - PAD;
@@ -412,8 +496,33 @@
             }
             ptrId = null;
             applyHorizontalEdgeSnap({ animateSnap: true });
+            if (!moved && e.type === "pointerup") showMenu();
         };
 
+        hideMenuImmediate();
+        hud.addEventListener("click", (event) => {
+            // 拖动结束也可能产生 click，只有有效点按才计数。
+            if (event.button !== 0 || (event.detail > 0 && moved)) return;
+            if (++hudClicks === 10) {
+                hudClicks = 0;
+                navigateFn("../ika/index.html");
+            }
+        });
+        hud.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                if (!event.repeat) hud.click();
+                event.preventDefault(); showMenu();
+                menu?.querySelector("button")?.focus();
+            }
+        });
+        document.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && menu?.classList.contains("is-open")) {
+                hideMenuImmediate(); hud.focus();
+            }
+        });
+        document.addEventListener("pointerdown", (event) => {
+            if (!cluster.contains(event.target) && !menu?.contains(event.target)) hideMenuImmediate();
+        });
         hud.addEventListener("pointerup", endDrag);
         hud.addEventListener("pointercancel", endDrag);
 
@@ -429,6 +538,7 @@
         });
 
         global.addEventListener("pagehide", () => {
+            hudClicks = 0;
             persistHudPosition(cluster);
         });
     }
@@ -441,6 +551,7 @@
     global.initEdgeFloatHud = initEdgeFloatHud;
 
     function autoInitEdgeFloatHud() {
+        restoreChat();
         if (global.__edgeFloatHudInitialized) {
             return;
         }

@@ -14,7 +14,15 @@ import os
 import time
 from collections import defaultdict
 from datetime import datetime, timedelta
+from itertools import groupby
 from pathlib import Path
+
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
 from typing import Any
 
 import duckdb
@@ -26,7 +34,7 @@ BASE_DIR = r"D:\database\qmt_company_data"
 DAILY_DATA_BASE_DIR = r"D:\database\stock_basic_data_daily"
 DEFAULT_SECTOR_NAME = "沪深A股"
 DEFAULT_START_DATE = "2010-01-01"
-DEFAULT_OVERLAP_DAYS = 300
+DEFAULT_OVERLAP_DAYS = 0
 DEFAULT_BATCH_SIZE = 200
 DEFAULT_SLEEP_SEC = 0.0005
 MERGED_FILE_NAME = "merged.parquet"
@@ -316,7 +324,7 @@ def _normalize_statement_input(df: pd.DataFrame, value_columns: list[str], prefi
         out[column] = _numeric_series(df, column)
     out = out.dropna(subset=["htsc_code", f"{prefix}_report_date", f"{prefix}_announce_date"]).copy()
     sort_cols = ["htsc_code", f"{prefix}_announce_date", f"{prefix}_report_date"]
-    return out.sort_values(sort_cols).drop_duplicates(sort_cols, keep="last").reset_index(drop=True)
+    return out.sort_values(sort_cols, kind="stable").drop_duplicates(sort_cols, keep="last").reset_index(drop=True)
 
 
 def _latest_statement_by_announce(df: pd.DataFrame, prefix: str) -> pd.DataFrame:
@@ -331,42 +339,79 @@ def _latest_statement_by_announce(df: pd.DataFrame, prefix: str) -> pd.DataFrame
 
 def _add_ttm_values(
     df: pd.DataFrame,
-    value_column: str,
-    output_column: str,
+    value_columns: dict[str, str],
     report_date_column: str,
 ) -> pd.DataFrame:
-    if df.empty:
-        df[output_column] = pd.Series(dtype="float64")
-        return df
+    """按公告事件更新最新报告的TTM；同一期只用当时已知的最新版本。
+
+    营收、利润必须一起处理，不能在第一次计算后丢弃第二次所需的旧报告。
+    原始报告公告日保留；*_ttm_asof_date另外记录整套TTM依赖的更新事件日。
+    旧期更正会重算当前TTM，但不把当前报告期倒退至被更正的旧报告期。
+    这里只定义日期级来源事件；盘中/盘后可得时刻仍由消费端核验。
+    """
+    announce_column = report_date_column.replace("_report_date", "_announce_date")
+    asof_column = report_date_column.replace("_report_date", "_ttm_asof_date")
     out = df.copy()
-    out["_report_year"] = out[report_date_column].dt.year
-    out["_report_month"] = out[report_date_column].dt.month
-    lookup = {
-        (row["htsc_code"], int(row["_report_year"]), int(row["_report_month"])): row[value_column]
-        for _, row in out.iterrows()
-    }
-
-    def calc(row: pd.Series) -> float | pd.NA:
-        current = row[value_column]
-        if pd.isna(current):
-            return pd.NA
-        year = int(row["_report_year"])
-        month = int(row["_report_month"])
-        if month == 12:
-            return current
-        annual = lookup.get((row["htsc_code"], year - 1, 12), pd.NA)
-        same_period = lookup.get((row["htsc_code"], year - 1, month), pd.NA)
-        if pd.isna(annual) or pd.isna(same_period):
-            return pd.NA
-        return current + annual - same_period
-
-    out[output_column] = out.apply(calc, axis=1)
-    return out.drop(columns=["_report_year", "_report_month"])
+    if df.empty:
+        for output_column in value_columns.values():
+            out[output_column] = pd.Series(dtype="float64")
+        out[asof_column] = pd.Series(dtype="datetime64[ns]")
+        return out
+    out = out.sort_values(["htsc_code", announce_column, report_date_column], kind="stable")
+    columns = list(out.columns)
+    announce_index = columns.index(announce_column)
+    report_index = columns.index(report_date_column)
+    value_indices = {columns.index(source): target for source, target in value_columns.items()}
+    events: list[dict[str, Any]] = []
+    for _, stock in out.groupby("htsc_code", sort=False):
+        versions: dict[pd.Timestamp, tuple] = {}
+        latest_report = None
+        for event_date, rows in groupby(stock.itertuples(index=False, name=None), lambda row: row[announce_index]):
+            changed = set()
+            for row in rows:
+                report_date = row[report_index]
+                versions[report_date] = row
+                changed.add(report_date)
+                if latest_report is None or report_date > latest_report:
+                    latest_report = report_date
+            dependencies = {latest_report}
+            annual_date = pd.Timestamp(latest_report.year - 1, 12, 31)
+            same_date = latest_report - pd.DateOffset(years=1)
+            if latest_report.month != 12:
+                dependencies.update((annual_date, same_date))
+            if not changed.intersection(dependencies):
+                continue
+            current = versions[latest_report]
+            event = dict(zip(columns, current))
+            event[asof_column] = event_date
+            for value_index, output_column in value_indices.items():
+                value = current[value_index]
+                if latest_report.month != 12:
+                    annual = versions.get(annual_date)
+                    same_period = versions.get(same_date)
+                    annual_value = annual[value_index] if annual is not None else pd.NA
+                    same_value = same_period[value_index] if same_period is not None else pd.NA
+                    if pd.isna(value) or pd.isna(annual_value) or pd.isna(same_value):
+                        value = float("nan")
+                    else:
+                        value = value + annual_value - same_value
+                event[output_column] = float("nan") if pd.isna(value) else value
+            events.append(event)
+    result = pd.DataFrame(events)
+    for output_column in value_columns.values():
+        result[output_column] = pd.to_numeric(result[output_column], errors="coerce")
+    return result.reset_index(drop=True)
 
 
 def _merge_asof_by_code(left: pd.DataFrame, right: pd.DataFrame, right_on: str) -> pd.DataFrame:
     if left.empty or right.empty:
         return left.copy()
+    # Parquet 日线可读成 us，财报事件可为 ns；merge_asof 要求两侧时间精度一致。
+    if left["time"].dtype != right[right_on].dtype:
+        left = left.copy()
+        right = right.copy()
+        left["time"] = pd.to_datetime(left["time"]).astype("datetime64[ns]")
+        right[right_on] = pd.to_datetime(right[right_on]).astype("datetime64[ns]")
     parts: list[pd.DataFrame] = []
     for code, left_group in left.groupby("htsc_code", sort=False):
         right_group = right[right["htsc_code"] == code]
@@ -409,14 +454,11 @@ def build_fundamental_valuation_frame(
         ["revenue", "net_profit_excl_min_int_inc"],
         "income",
     )
-    income = _add_ttm_values(income, "revenue", "revenue_ttm", "income_report_date")
     income = _add_ttm_values(
         income,
-        "net_profit_excl_min_int_inc",
-        "net_profit_parent_ttm",
+        {"revenue": "revenue_ttm", "net_profit_excl_min_int_inc": "net_profit_parent_ttm"},
         "income_report_date",
     )
-    income = _latest_statement_by_announce(income, "income")
 
     balance = _normalize_statement_input(
         balance_df,
@@ -437,12 +479,20 @@ def build_fundamental_valuation_frame(
         ["total_capital"],
         "capital",
     )
-    capital = _latest_statement_by_announce(capital, "capital")
+    # 股本有独立生效时点：不能提前使用，也不能被晚披露的较旧状态倒盖。
+    capital["capital_effective_date"] = capital[["capital_report_date", "capital_announce_date"]].max(axis=1)
+    capital = capital.sort_values(
+        ["htsc_code", "capital_effective_date", "capital_report_date", "capital_announce_date"], kind="stable"
+    )
+    latest_capital_report = capital.groupby("htsc_code", sort=False)["capital_report_date"].cummax()
+    capital = capital.loc[capital["capital_report_date"].eq(latest_capital_report)].drop_duplicates(
+        ["htsc_code", "capital_effective_date"], keep="last"
+    )
 
-    out = _merge_asof_by_code(daily, income, "income_announce_date")
+    out = _merge_asof_by_code(daily, income, "income_ttm_asof_date")
     out = _merge_asof_by_code(out, balance, "balance_announce_date")
     out = _merge_asof_by_code(out, pershare, "roe_announce_date")
-    out = _merge_asof_by_code(out, capital, "capital_announce_date")
+    out = _merge_asof_by_code(out, capital, "capital_effective_date")
     out = out.dropna(subset=["income_report_date", "balance_report_date", "capital_report_date"]).copy()
     if out.empty:
         return out
@@ -463,6 +513,7 @@ def build_fundamental_valuation_frame(
         "time",
         "income_report_date",
         "income_announce_date",
+        "income_ttm_asof_date",
         "balance_report_date",
         "balance_announce_date",
         "roe_report_date",
@@ -564,7 +615,10 @@ def rebuild_merged_parquets(base_dir: str, table_name: str, touched_partitions: 
         if not input_files:
             continue
         try:
-            merged_df = pl.concat([pl.scan_parquet(str(path)) for path in input_files], how="diagonal_relaxed").collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_partition_rows(old, new, "report_date")
             merged_df = deduplicate_qmt_df(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
             merged_df.write_parquet(str(temp_path), compression="zstd")
@@ -595,7 +649,10 @@ def rebuild_daily_factor_merged_parquets(base_dir: str, table_name: str, touched
         if not input_files:
             continue
         try:
-            merged_df = pl.concat([pl.scan_parquet(str(path)) for path in input_files], how="diagonal_relaxed").collect(engine="streaming")
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_partition_rows(old, new, "time")
             merged_df = deduplicate_daily_factor_df(merged_df)
             temp_path = partition_dir / f"{MERGED_FILE_NAME}.{os.getpid()}.{time.time_ns()}.tmp"
             merged_df.write_parquet(str(temp_path), compression="zstd")
@@ -614,55 +671,11 @@ def rebuild_daily_factor_merged_parquets(base_dir: str, table_name: str, touched
 
 
 def scan_latest_report_dates(base_dir: str, table_name: str) -> dict[str, datetime]:
-    table_dir = _table_base_dir(base_dir, table_name)
-    if not table_dir.exists():
-        return {}
-    pattern = str(table_dir / "year=*" / "month=*" / "merged.parquet").replace("\\", "/")
-    try:
-        query = f"""
-        SELECT
-            UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-            MAX(CAST(report_date AS TIMESTAMP)) AS latest_report_date
-        FROM read_parquet('{pattern}', union_by_name=true)
-        WHERE htsc_code IS NOT NULL AND report_date IS NOT NULL
-        GROUP BY 1
-        """
-        latest_df = duckdb.query(query).df()
-    except Exception:
-        return {}
-    latest: dict[str, datetime] = {}
-    if latest_df.empty:
-        return latest
-    latest_df["latest_report_date"] = pd.to_datetime(latest_df["latest_report_date"]).dt.floor("D")
-    for _, row in latest_df.iterrows():
-        latest[normalize_code(row["htsc_code"])] = row["latest_report_date"].to_pydatetime()
-    return latest
+    return latest_times(_table_base_dir(base_dir, table_name), "report_date")
 
 
 def scan_latest_daily_factor_times(base_dir: str, table_name: str) -> dict[str, datetime]:
-    table_dir = _table_base_dir(base_dir, table_name)
-    if not table_dir.exists():
-        return {}
-    pattern = str(table_dir / "year=*" / "month=*" / "merged.parquet").replace("\\", "/")
-    try:
-        query = f"""
-        SELECT
-            UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-            MAX(CAST(time AS TIMESTAMP)) AS latest_time
-        FROM read_parquet('{pattern}', union_by_name=true)
-        WHERE htsc_code IS NOT NULL AND time IS NOT NULL
-        GROUP BY 1
-        """
-        latest_df = duckdb.query(query).df()
-    except Exception:
-        return {}
-    latest: dict[str, datetime] = {}
-    if latest_df.empty:
-        return latest
-    latest_df["latest_time"] = pd.to_datetime(latest_df["latest_time"]).dt.floor("D")
-    for _, row in latest_df.iterrows():
-        latest[normalize_code(row["htsc_code"])] = row["latest_time"].to_pydatetime()
-    return latest
+    return latest_times(_table_base_dir(base_dir, table_name))
 
 
 def build_download_plan(
@@ -672,14 +685,46 @@ def build_download_plan(
     end_date: datetime,
     overlap_days: int,
 ) -> list[tuple[str, datetime]]:
+    if overlap_days:
+        raise ValueError("日常增量仅追加新日期，--overlap-days 必须为0；历史修复需另行指定")
     tasks: list[tuple[str, datetime]] = []
     for code in codes:
         latest = latest_map.get(normalize_code(code))
-        start = default_start if latest is None else latest - timedelta(days=overlap_days)
+        start = default_start if latest is None else latest + timedelta(days=1)
         start = start.replace(hour=0, minute=0, second=0, microsecond=0)
         if start <= end_date:
             tasks.append((normalize_code(code), start))
     return tasks
+
+
+def filter_new_observations(frame: pd.DataFrame, latest_map, date_column: str,
+                            *, start=None, end=None, codes=None) -> pd.DataFrame:
+    """按证券排除已存日期，包含旧NULL、迟到记录及旧报告期更正。"""
+    if frame is None or frame.empty:
+        return frame
+    dates = pd.to_datetime(frame[date_column]).dt.normalize()
+    limits = pd.to_datetime(frame["htsc_code"].map(normalize_code).map(latest_map))
+    keep = limits.isna() | dates.gt(limits)
+    if start is not None:
+        keep &= dates.ge(start)
+    if end is not None:
+        keep &= dates.le(end)
+    if codes is not None:
+        keep &= frame["htsc_code"].map(normalize_code).isin(codes)
+    return frame.loc[keep].copy()
+
+
+def append_partition_rows(old: pl.DataFrame, new: pl.DataFrame, date_column: str) -> pl.DataFrame:
+    """旧记录优先，不用新值覆盖历史，也不填旧日期中的空洞。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col(date_column).max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col(date_column) > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
 
 
 def chunked(items: list[tuple[str, datetime]], batch_size: int) -> list[list[tuple[str, datetime]]]:
@@ -857,7 +902,8 @@ def _load_table_frame(base_dir: str, table_name: str, columns: list[str]) -> pd.
     return duckdb.connect(database=":memory:").execute(f"SELECT {select_cols} FROM {reader}", params).df()
 
 
-def _load_daily_frame(daily_base_dir: str, start_date: datetime, end_date: datetime) -> pd.DataFrame:
+def _load_daily_frame(daily_base_dir: str, start_date: datetime, end_date: datetime,
+                      *, latest_map=None, codes=None) -> pd.DataFrame:
     paths = _existing_daily_paths(daily_base_dir, start_date, end_date)
     if not paths:
         return pd.DataFrame(columns=["htsc_code", "time", "close"])
@@ -872,7 +918,15 @@ def _load_daily_frame(daily_base_dir: str, start_date: datetime, end_date: datet
       AND htsc_code IS NOT NULL
       AND close IS NOT NULL
     """
-    return duckdb.connect(database=":memory:").execute(query, [*params, start_date, end_date]).df()
+    with duckdb.connect(database=":memory:") as con:
+        if latest_map:
+            limits = pd.DataFrame({"code": list(latest_map), "last_time": pd.to_datetime(list(latest_map.values()))})
+            con.register("stored_limits", limits)
+            query += " AND NOT EXISTS (SELECT 1 FROM stored_limits s WHERE s.code=UPPER(TRIM(htsc_code)) AND time<=s.last_time)"
+        if codes:
+            con.register("selected_codes", pd.DataFrame({"code": list(codes)}))
+            query += " AND UPPER(TRIM(htsc_code)) IN (SELECT code FROM selected_codes)"
+        return con.execute(query, [*params, start_date, end_date]).df()
 
 
 def _safe_ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
@@ -920,6 +974,14 @@ def run_fundamental_valuation_derivation(args: argparse.Namespace, start_date: d
         print(f"[WARN] skip {FUNDAMENTAL_VALUATION_TABLE}; missing tables: {', '.join(missing)}")
         return
 
+    latest_map = scan_latest_daily_factor_times(args.base_dir, FUNDAMENTAL_VALUATION_TABLE)
+    selected_codes = [normalize_code(code) for code in str(getattr(args, "codes", "") or "").split(",") if code.strip()]
+    daily = _load_daily_frame(args.daily_base_dir, start_date, end_date,
+                             latest_map=latest_map, codes=selected_codes)
+    if daily.empty:
+        print(f"[INFO] {FUNDAMENTAL_VALUATION_TABLE} 无新增日K，无需派生。")
+        return
+
     income = _load_table_frame(
         args.base_dir,
         "Income",
@@ -940,7 +1002,6 @@ def run_fundamental_valuation_derivation(args: argparse.Namespace, start_date: d
         "Capital",
         ["htsc_code", "report_date", "announce_date", "total_capital"],
     )
-    daily = _load_daily_frame(args.daily_base_dir, start_date, end_date)
     derived = build_fundamental_valuation_frame(income, balance, pershare, capital, daily)
     if derived.empty:
         print(f"[INFO] {FUNDAMENTAL_VALUATION_TABLE} no rows for {start_date.date()} ~ {end_date.date()}")
@@ -996,34 +1057,27 @@ def run_daily_factor_download(
         return
 
     latest_by_table = {table: scan_latest_daily_factor_times(args.base_dir, table) for table in factor_tables}
-    tasks_by_start: dict[datetime, list[str]] = defaultdict(list)
-    for code in codes:
-        starts = []
-        for table in factor_tables:
-            latest = latest_by_table[table].get(code)
-            starts.append(default_start if latest is None else latest - timedelta(days=args.overlap_days))
-        start = min(starts).replace(hour=0, minute=0, second=0, microsecond=0)
-        if start <= end_date:
-            tasks_by_start[start].append(code)
+    tasks_by_start: dict[tuple[str, datetime], list[str]] = defaultdict(list)
+    for table in factor_tables:
+        for code, start in build_download_plan(codes, latest_by_table[table], default_start, end_date, args.overlap_days):
+            tasks_by_start[(table, start)].append(code)
 
     total_codes = sum(len(v) for v in tasks_by_start.values())
     if total_codes == 0:
         print("QMT 因子表无需要更新的数据。")
-        if args.derive_valuation:
-            run_fundamental_valuation_derivation(args, derive_start, derive_end)
         return
     print(f"QMT 因子表需更新代码数: {total_codes} | 表: {', '.join(factor_tables)}")
 
     touched_by_table: dict[str, set[tuple[int, int]]] = {table: set() for table in factor_tables}
     processed = 0
-    for start_date, group_codes in sorted(tasks_by_start.items(), key=lambda item: item[0]):
+    for (requested_table, start_date), group_codes in sorted(tasks_by_start.items()):
         for batch_codes in [group_codes[i : i + args.batch_size] for i in range(0, len(group_codes), args.batch_size)]:
             processed += len(batch_codes)
             print(f"[RUN-FACTOR] {processed}/{total_codes} | {start_date.date()} ~ {end_date.date()} | {len(batch_codes)} 只")
             try:
                 frames = fetch_batch_factor_tables(
                     batch_codes,
-                    factor_tables,
+                    [requested_table],
                     start_date,
                     end_date,
                     names,
@@ -1034,6 +1088,10 @@ def run_daily_factor_download(
                 time.sleep(args.sleep_sec)
                 continue
             for table, frame in frames.items():
+                if table != requested_table:
+                    continue
+                frame = filter_new_observations(frame, latest_by_table[table], "time",
+                                                start=start_date, end=end_date, codes=batch_codes)
                 touched = save_daily_factor_partitioned_parquet(frame, args.base_dir, table)
                 touched_by_table[table].update(touched)
             time.sleep(args.sleep_sec)
@@ -1056,7 +1114,7 @@ def run_download(args: argparse.Namespace) -> None:
     derive_start = (
         datetime.strptime(derive_start_text, "%Y-%m-%d")
         if derive_start_text
-        else derive_end - timedelta(days=max(int(args.derive_lookback_days), 0))
+        else datetime.strptime(args.default_start, "%Y-%m-%d")
     )
     derive_start = derive_start.replace(hour=0, minute=0, second=0, microsecond=0)
     if args.derive_only:
@@ -1082,18 +1140,15 @@ def run_download(args: argparse.Namespace) -> None:
         run_daily_factor_download(args, factor_tables, codes, names, default_start, end_date)
 
     if not tables:
+        if args.derive_valuation:
+            run_fundamental_valuation_derivation(args, derive_start, derive_end)
         return
 
     latest_by_table = {table: scan_latest_report_dates(args.base_dir, table) for table in tables}
-    tasks_by_start: dict[datetime, list[str]] = defaultdict(list)
-    for code in codes:
-        starts = []
-        for table in tables:
-            latest = latest_by_table[table].get(code)
-            starts.append(default_start if latest is None else latest - timedelta(days=args.overlap_days))
-        start = min(starts).replace(hour=0, minute=0, second=0, microsecond=0)
-        if start <= end_date:
-            tasks_by_start[start].append(code)
+    tasks_by_start: dict[tuple[str, datetime], list[str]] = defaultdict(list)
+    for table in tables:
+        for code, start in build_download_plan(codes, latest_by_table[table], default_start, end_date, args.overlap_days):
+            tasks_by_start[(table, start)].append(code)
 
     total_codes = sum(len(v) for v in tasks_by_start.values())
     if total_codes == 0:
@@ -1105,17 +1160,21 @@ def run_download(args: argparse.Namespace) -> None:
 
     touched_by_table: dict[str, set[tuple[int, int]]] = {table: set() for table in tables}
     processed = 0
-    for start_date, group_codes in sorted(tasks_by_start.items(), key=lambda item: item[0]):
+    for (requested_table, start_date), group_codes in sorted(tasks_by_start.items()):
         for batch_codes in [group_codes[i : i + args.batch_size] for i in range(0, len(group_codes), args.batch_size)]:
             processed += len(batch_codes)
             print(f"[RUN] {processed}/{total_codes} | {start_date.date()} ~ {end_date.date()} | {len(batch_codes)} 只")
             try:
-                frames = fetch_batch_tables(batch_codes, tables, start_date, end_date, names)
+                frames = fetch_batch_tables(batch_codes, [requested_table], start_date, end_date, names)
             except Exception as exc:
                 print(f"[WARN] 批次失败: {exc}")
                 time.sleep(args.sleep_sec)
                 continue
             for table, frame in frames.items():
+                if table != requested_table:
+                    continue
+                frame = filter_new_observations(frame, latest_by_table[table], "report_date",
+                                                start=start_date, end=end_date, codes=batch_codes)
                 touched = save_partitioned_parquet(frame, args.base_dir, table)
                 touched_by_table[table].update(touched)
             time.sleep(args.sleep_sec)
@@ -1142,7 +1201,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--codes", default="", help="逗号分隔的手动股票代码；不填则使用 --sector-name 股票池")
     parser.add_argument("--default-start", default=DEFAULT_START_DATE, help="首次全量起始报告期，YYYY-MM-DD")
     parser.add_argument("--end", default="", help="结束日期，默认今天，YYYY-MM-DD")
-    parser.add_argument("--overlap-days", type=int, default=DEFAULT_OVERLAP_DAYS, help="增量回溯天数")
+    parser.add_argument("--overlap-days", type=int, default=0, help="兼容参数；只追加模式必须为0，不回拉旧报告期")
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE, help="每批股票数")
     parser.add_argument("--base-dir", default=BASE_DIR, help="输出根目录")
     parser.add_argument("--sleep-sec", type=float, default=DEFAULT_SLEEP_SEC, help="批次间隔秒数")
@@ -1155,9 +1214,9 @@ def parse_args() -> argparse.Namespace:
         help="build factor_fundamental_valuation after download/rebuild; use --no-derive-valuation to disable",
     )
     parser.add_argument("--derive-only", action="store_true", help="only build factor_fundamental_valuation; do not download raw statements")
-    parser.add_argument("--derive-start", default="", help="derived table start trading day, YYYY-MM-DD; empty uses --derive-lookback-days")
+    parser.add_argument("--derive-start", default="", help="估值查询下界；只生成每只股票末次已存日期之后的记录")
     parser.add_argument("--derive-end", default="", help="derived table end trading day, YYYY-MM-DD; empty follows --end/today")
-    parser.add_argument("--derive-lookback-days", type=int, default=7, help="lookback days for derived table when --derive-start is empty; default 7")
+    parser.add_argument("--derive-lookback-days", type=int, default=0, help="兼容参数；估值按逐证券末次日期续算，不回看已存日期")
     parser.add_argument("--probe-factor-tables", action="store_true", help="先小样本探测 QMT 因子表，失败则不写入")
     parser.add_argument("--probe-codes", type=int, default=3, help="因子表探测股票数量，默认 3")
     parser.add_argument("--probe-days", type=int, default=92, help="因子表探测回看天数，默认 92")
@@ -1171,3 +1230,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

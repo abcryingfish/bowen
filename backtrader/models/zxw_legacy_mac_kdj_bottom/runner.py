@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable
 
+import numpy as np
 import pandas as pd
 
 from settings import run_zxw_backtest
@@ -55,7 +56,10 @@ def build_legacy_bt_dataframe(legacy_mod: Any, codes: list[str], start_date: str
     signal_factor_df = signal_df.rename(columns=legacy_mod.FACTOR_COLUMN_MAP)
     bt_df = price_df.merge(signal_factor_df, on=["time", "htsc_code"], how="left")
     for factor_col in legacy_mod.FACTOR_COLUMN_MAP.values():
-        bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").fillna(0.0)
+        if factor_col not in bt_df.columns:
+            bt_df[factor_col] = np.nan
+        else:
+            bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
     actual_codes = sorted(bt_df["htsc_code"].astype(str).str.upper().unique().tolist())
     return bt_df, actual_codes

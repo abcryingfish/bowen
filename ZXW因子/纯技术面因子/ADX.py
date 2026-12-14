@@ -81,7 +81,7 @@ class ADX:
         hl = high - low
         hc = abs(high - close.shift(1))
         lc = abs(low - close.shift(1))
-        tr = pd.DataFrame(np.max([hl, hc, lc], axis=0), index=high.index, columns=high.columns)
+        tr = high._constructor(np.max([hl, hc, lc], axis=0), index=high.index, columns=high.columns).__finalize__(high)
         
         # 计算趋向变动+DM、-DM
         plus_dm_raw = high - high.shift(1)
@@ -91,8 +91,8 @@ class ADX:
         
         # 计算平滑的TR、+DM、-DM
         tr_smooth = tr.rolling(window=adx_period, min_periods=1).sum()
-        plus_dm_smooth = pd.DataFrame(plus_dm, index=high.index, columns=high.columns).rolling(window=adx_period, min_periods=1).sum()
-        minus_dm_smooth = pd.DataFrame(minus_dm, index=high.index, columns=high.columns).rolling(window=adx_period, min_periods=1).sum()
+        plus_dm_smooth = high._constructor(plus_dm, index=high.index, columns=high.columns).__finalize__(high).rolling(window=adx_period, min_periods=1).sum()
+        minus_dm_smooth = high._constructor(minus_dm, index=high.index, columns=high.columns).__finalize__(high).rolling(window=adx_period, min_periods=1).sum()
         
         # 计算+DI、-DI
         plus_di = 100 * (plus_dm_smooth / tr_smooth)
@@ -102,7 +102,7 @@ class ADX:
         di_sum = plus_di + minus_di
         di_diff = abs(plus_di - minus_di)
         dx = np.where(di_sum != 0, 100 * (di_diff / di_sum), 0)
-        adx_line = pd.DataFrame(dx, index=high.index, columns=high.columns).rolling(window=adx_period, min_periods=1).mean()
+        adx_line = high._constructor(dx, index=high.index, columns=high.columns).__finalize__(high).rolling(window=adx_period, min_periods=1).mean()
         
         # 计算ADX斜率（趋势方向）
         adx_slope = adx_line - adx_line.shift(1)

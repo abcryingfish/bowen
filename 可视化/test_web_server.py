@@ -2,13 +2,14 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import http.client
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import threading
 
 import pytest
 
-from web_server import API_PREFIX, WebServer
+from web_server import API_PREFIX, MODEL_UNLOCK_PATH, STATUS_PATH, WebServer
 
 
 class Backend(BaseHTTPRequestHandler):
@@ -75,11 +76,46 @@ def test_static_page_and_status_share_origin(servers):
     assert backend.calls[-1][:2] == ("GET", "/api/status")
 
 
+def test_model_details_require_matching_password(servers, monkeypatch):
+    web, backend = servers
+    password = "test-fixture-password"
+    monkeypatch.setattr("web_server.MODEL_PASSWORD_DIGEST", hashlib.sha256(password.encode()).hexdigest())
+
+    def unlock(model, password):
+        return request(web, MODEL_UNLOCK_PATH, "POST", body=json.dumps({"model": model, "password": password}))
+
+    assert unlock("market-ep", "wrong")[0] == 403
+    assert request(web, MODEL_UNLOCK_PATH, "POST", body=b"{}")[0] == 400
+    assert unlock("../market-ep", password)[0] == 404
+    status, headers, body = unlock("market-ep", password)
+    assert status == 200 and headers["Cache-Control"] == "no-store"
+    assert 'id="ep-chart"' in json.loads(body)["html"]
+    assert not backend.calls
+    monkeypatch.setattr("web_server.MODEL_PASSWORD_DIGEST", "")
+    assert unlock("market-ep", password)[0] == 503
+
+
 def test_status_date_query_is_forwarded(servers):
     web, backend = servers
     status, _, _ = request(web, API_PREFIX + "/status?day=2026-09-24")
     assert status == 200
     assert backend.calls[-1][:2] == ("GET", "/api/status?day=2026-09-24")
+
+
+@pytest.mark.parametrize("headers,can_control", [({}, True), ({"Host": "bowenquant.yishida.online"}, False)])
+def test_status_outside_api_prefix_preserves_history_and_permissions(servers, headers, can_control):
+    web, backend = servers
+    status, response_headers, body = request(web, STATUS_PATH + "?day=2026-09-24", headers=headers)
+    assert status == 200 and json.loads(body)["can_control"] is can_control
+    assert response_headers["Cache-Control"] == "no-store"
+    assert backend.calls[-1][:2] == ("GET", "/api/status?day=2026-09-24")
+    status, response_headers, body = request(web, STATUS_PATH, "HEAD", headers)
+    assert status == 200 and body == b""
+    assert response_headers["Cache-Control"] == "no-store"
+    before = len(backend.calls)
+    assert request(web, STATUS_PATH, "POST", headers, b"{}")[0] == 404
+    assert request(web, "/intraday-signals/start", "POST", headers, b"{}")[0] == 404
+    assert len(backend.calls) == before
 
 
 def test_external_viewer_can_read_but_cannot_control(servers):
@@ -118,6 +154,7 @@ def test_unavailable_backend_does_not_break_static_site(tmp_path):
     with running(WebServer(("127.0.0.1", 0), directory=tmp_path, intraday_port=0)) as web:
         status, _, body = request(web, API_PREFIX + "/status")
         assert status == 503 and "error" in json.loads(body)
+        assert request(web, STATUS_PATH)[0] == 503
         assert request(web, "/index.html")[0] == 200
 
 

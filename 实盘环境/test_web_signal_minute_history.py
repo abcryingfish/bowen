@@ -75,7 +75,8 @@ def test_engine_selected_zero_positive_and_unavailable_details():
         history_dates=["2026-09-21", "2026-09-22", "2026-09-23"],
         open_history=np.ones(3)*10, high_history=np.ones(3)*11,
         low_history=np.array([8., 9., 10.]), close_history=np.ones(3)*10,
-        volume_history=np.ones(3)*100, float_shares=1000000.)
+        volume_history=np.ones(3)*100, float_shares=1000000.,
+        quote_adj_factor=1., quote_adj_day=DAY, quote_adj_source_hash="test_verified")
     engine = RealtimeFactorEngine(code_order=[code], states={code: state},
         fast_signal_provider=lambda q: {code: {"total_buy_base": False, "sell_base": True}},
         chip_provider=lambda *a: {}, sell_volume_provider=lambda *a: {code: False})

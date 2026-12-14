@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import threading
 import time
@@ -33,7 +34,7 @@ DEFAULT_TURNOVER_BASE_DIR = r"D:\database\qmt_turnover_data"
 CHIP_STATE_CACHE_PATH = (
     r"D:\database\signal_daily\_state\chip_structure_latest_state.parquet"
 )
-CHIP_STATE_ALGORITHM_VERSION = "tdx_fengwo_v1"
+CHIP_STATE_ALGORITHM_VERSION = "tdx_fengwo_v3_first_complete_inputs"
 CHOUMA_MIN_D = 0.01
 CHOUMA_AC = 1.0
 CHOUMA_FLAG = 1
@@ -748,17 +749,74 @@ if _NUMBA_AVAILABLE:
         return out, chip, base_low, n_bins, cum_high, cum_low, abs_conc
 
     @njit(cache=True, fastmath=False)
+    def _replay_chip_close_inputs(high, low, close, volume, turnover, live_high, live_low, live_turnover,
+                                  live_turnover_is_fraction=False):
+        """一次顺序回放：收盘观测用盘前输入，次日种子推进用该日最终输入。"""
+        n = len(high)
+        costs = np.full((99, n), np.nan)
+        actual_costs = np.full((99, n), np.nan)
+        absolute = np.full(n, np.nan)
+        actual_absolute = np.full(n, np.nan)
+        targets = np.arange(1, 100, dtype=np.float64) / 100.0
+        chip = np.zeros(0, dtype=np.float64)
+        base, bins, cum_high, cum_low = 0.0, 0, np.nan, np.nan
+        invalid_since, origin_row = -1, -1
+        for i in range(n):
+            if invalid_since >= 0:
+                continue
+            actual_valid = (np.isfinite(high[i]) and np.isfinite(low[i]) and np.isfinite(close[i])
+                and np.isfinite(volume[i]) and np.isfinite(turnover[i]) and high[i] > 0 and low[i] > 0
+                and close[i] > 0 and high[i] >= low[i] and volume[i] >= 0 and turnover[i] >= 0)
+            live_valid = (bins > 0 and np.isfinite(live_high[i]) and np.isfinite(live_low[i])
+                and np.isfinite(live_turnover[i]) and live_high[i] > 0 and live_low[i] > 0
+                and live_high[i] >= live_low[i] and live_turnover[i] >= 0
+                and np.isfinite(volume[i]) and volume[i] >= 0)
+            live_rate = live_turnover[i] if live_turnover_is_fraction else live_turnover[i]/100.0
+            identical = (live_valid and actual_valid and high[i] == live_high[i]
+                         and low[i] == live_low[i] and turnover[i]/100.0 == live_rate)
+            if live_valid and not identical:
+                alt_chip, alt_base, alt_bins = _update_chip_one_day(chip.copy(), base, bins,
+                    live_high[i], live_low[i], volume[i], live_rate,
+                    CHOUMA_MIN_D, CHOUMA_AC, CHOUMA_USE_VOLUME, CHOUMA_ADD_SCALES_WITH_TURNOVER)
+                _fill_costs_from_chip(alt_chip, alt_base, CHOUMA_MIN_D, alt_bins, targets, costs, i)
+                denominator = max(cum_high, live_high[i]) - min(cum_low, live_low[i])
+                absolute[i] = ((costs[94, i]-costs[4, i])*100.0/denominator) if denominator > 0 else 0.0
+            if not actual_valid:
+                if origin_row < 0:
+                    # 起点前缺输入不污染尚未建立的分布；该日仍全部缺失。
+                    continue
+                invalid_since = i
+                chip = np.zeros(0, dtype=np.float64)
+                base, bins, cum_high, cum_low = 0.0, 0, np.nan, np.nan
+                continue
+            if origin_row < 0:
+                origin_row = i
+            cum_high = max(cum_high, high[i]) if np.isfinite(cum_high) else high[i]
+            cum_low = min(cum_low, low[i]) if np.isfinite(cum_low) else low[i]
+            chip, base, bins = _update_chip_one_day(chip, base, bins, high[i], low[i], volume[i],
+                turnover[i]/100.0, CHOUMA_MIN_D, CHOUMA_AC, CHOUMA_USE_VOLUME, CHOUMA_ADD_SCALES_WITH_TURNOVER)
+            _fill_costs_from_chip(chip, base, CHOUMA_MIN_D, bins, targets, actual_costs, i)
+            denominator = cum_high-cum_low
+            actual_absolute[i] = ((actual_costs[94, i]-actual_costs[4, i])*100.0/denominator) if denominator > 0 else 0.0
+            if identical:
+                costs[:, i] = actual_costs[:, i]
+                absolute[i] = actual_absolute[i]
+        return costs, absolute, actual_costs, actual_absolute, chip, base, bins, cum_high, cum_low, invalid_since, origin_row
+
+    @njit(cache=True, fastmath=False)
     def _rolling_minmax_norm_numba(abs_conc: np.ndarray, window: int) -> np.ndarray:
         rows, cols = abs_conc.shape
-        out = np.zeros((rows, cols), dtype=np.float64)
+        out = np.full((rows, cols), np.nan, dtype=np.float64)
         for ci in range(cols):
             for r in range(rows):
+                if not np.isfinite(abs_conc[r, ci]):
+                    continue
                 start = r - window + 1
                 if start < 0:
                     start = 0
-                cur_min = abs_conc[start, ci]
-                cur_max = abs_conc[start, ci]
-                for k in range(start + 1, r + 1):
+                cur_min = abs_conc[r, ci]
+                cur_max = abs_conc[r, ci]
+                for k in range(start, r + 1):
                     v = abs_conc[k, ci]
                     if v < cur_min:
                         cur_min = v
@@ -767,6 +825,8 @@ if _NUMBA_AVAILABLE:
                 denom = cur_max - cur_min
                 if denom > 0.0 and np.isfinite(denom):
                     out[r, ci] = (abs_conc[r, ci] - cur_min) / denom * 100.0
+                else:
+                    out[r, ci] = 0.0
         return out
 
 
@@ -817,6 +877,58 @@ def _compute_chouma_cost_series_worker(args: tuple) -> tuple[int, np.ndarray]:
 
 
 def _compute_chouma_cost_series_with_state(
+    high, low, close, volume, turnover_pct, percentiles, dates, *, state,
+    min_d, ac, use_volume,
+):
+    """从首个完整输入日开始；建立种子后遇缺失永久中止，不自动重置。"""
+    arrays = [np.asarray(x, dtype=float) for x in (high, low, close, volume, turnover_pct)]
+    if len({len(x) for x in arrays}) != 1 or len(dates) != len(arrays[0]):
+        raise ValueError("筹码输入日期与数组长度不一致")
+    h, l, c, v, t = arrays
+    valid = (np.isfinite(h) & np.isfinite(l) & np.isfinite(c) & np.isfinite(v)
+             & np.isfinite(t) & (h > 0) & (l > 0) & (c > 0) & (h >= l)
+             & (v >= 0) & (t >= 0))
+    inherited = bool(state and state.get("invalid_since"))
+    origin = str((state or {}).get("origin_date") or "")
+    has_seed = bool(state and int(state.get("n_bins", 0)) > 0)
+    if origin and not has_seed and not inherited:
+        raise ValueError("已有筹码起点却没有种子或失效原因，拒绝静默重新初始化")
+    start = 0
+    if not inherited and not has_seed:
+        ready = np.flatnonzero(valid)
+        start = int(ready[0]) if len(ready) else len(h)
+        if start < len(h):
+            origin = str(pd.Timestamp(dates[start]).date())
+    invalid = np.flatnonzero(~valid[start:]) + start
+    stop = 0 if inherited else int(invalid[0]) if len(invalid) else len(h)
+    out = np.full((len(percentiles), len(h)), np.nan)
+    absolute = np.full(len(h), np.nan)
+    if not inherited and start < stop:
+        prefix, progressed, prefix_abs = _compute_chouma_cost_series_with_state_unchecked(
+            *(x[start:stop] for x in arrays), percentiles, dates[start:stop], state=state if has_seed else None,
+            min_d=min_d, ac=ac, use_volume=use_volume)
+        out[:, start:stop], absolute[start:stop] = prefix, prefix_abs
+        if stop == len(h):
+            progressed.update(origin_date=origin, invalid_since="")
+            return out, progressed, absolute
+    if not len(h) and state:
+        return out, dict(state), absolute
+    poisoned = inherited or stop < len(h)
+    prior_tail = np.asarray((state or {}).get("abs_conc_tail", ()), dtype=float)
+    tail = np.concatenate([prior_tail,absolute[start:]])[-(CONCENTRATION_NORM_WINDOW-1):]
+    unknown = {"last_dt": pd.Timestamp(dates[-1]) if len(dates) else pd.NaT,
+               "chip": np.zeros(0), "base_low": 0.0, "n_bins": 0,
+               "cum_high": np.nan, "cum_low": np.nan,
+               "abs_conc_tail": tail,
+               "min_d": float(min_d), "ac": float(ac),
+               "algorithm_version": CHIP_STATE_ALGORITHM_VERSION,
+               "origin_date": origin,
+               "invalid_since": (state["invalid_since"] if inherited else
+                                  str(pd.Timestamp(dates[stop]).date()) if poisoned else "")}
+    return out, unknown, absolute
+
+
+def _compute_chouma_cost_series_with_state_unchecked(
     high: np.ndarray,
     low: np.ndarray,
     close: np.ndarray,
@@ -1026,7 +1138,18 @@ def _load_chip_state_cache(path: str | None = None) -> dict[str, dict[str, Any]]
                 "min_d": float(row["min_d"]),
                 "ac": float(row["ac"]),
                 "algorithm_version": str(row["algorithm_version"]),
+                "origin_date": str(row.get("origin_date") or "") if pd.notna(row.get("origin_date")) else "",
+                "invalid_since": str(row.get("invalid_since") or "") if pd.notna(row.get("invalid_since")) else "",
             }
+            raw_results = row.get("result_tail_json")
+            if isinstance(raw_results, str) and raw_results:
+                payload = json.loads(raw_results)
+                if payload.get("version") == 1:
+                    tail = pd.DataFrame(
+                        payload["values"], index=pd.to_datetime(payload["dates"]), columns=payload["columns"], dtype=float)
+                    if (tail.index.is_unique and tail.index.is_monotonic_increasing
+                            and len(tail) <= 64 and (tail.empty or tail.index[-1] <= states[code]["last_dt"])):
+                        states[code]["result_tail"] = tail
         except Exception:
             continue
     return states
@@ -1040,6 +1163,51 @@ def _state_params_match(state: dict[str, Any], min_d: float, ac: float) -> bool:
     )
 
 
+def _restore_legacy_concentration_tails(states, dates, columns):
+    """只读前一有效日期快照，以重叠1198根逐值一致恢复旧缓存缺的1根。"""
+    restored = dict(states)
+    groups = {}
+    for raw_code in columns:
+        code = str(raw_code)
+        state = states.get(code)
+        if not state or len(state.get("abs_conc_tail", ())) != CONCENTRATION_NORM_WINDOW - 1:
+            continue
+        day = pd.Timestamp(state["last_dt"]).floor("D")
+        tail = state.get("result_tail")
+        if day not in dates or (isinstance(tail, pd.DataFrame) and day in tail.index):
+            continue
+        previous_dates = dates[dates < day]
+        if previous_dates.empty:
+            continue
+        previous_day = previous_dates[-1]
+        groups.setdefault(previous_day, []).append(code)
+    for day, codes in groups.items():
+        path = os.path.join(os.path.dirname(CHIP_STATE_CACHE_PATH),
+                            f"chip_structure_latest_state_{day:%Y%m%d}.parquet")
+        if not os.path.isfile(path):
+            continue
+        fields = ["htsc_code", "last_dt", "abs_conc_tail_bytes", "min_d", "ac", "algorithm_version"]
+        # 只读取约50MB的集中度尾部列，不再次加载整份约550MB的筹码分布。
+        snapshot = pd.read_parquet(path, columns=fields, filters=[("htsc_code", "in", codes)])
+        if snapshot["htsc_code"].duplicated().any():
+            raise ValueError(f"筹码历史快照代码重复: {path}")
+        for row in snapshot.to_dict("records"):
+            code = str(row["htsc_code"])
+            state = states[code]
+            if (pd.Timestamp(row["last_dt"]).floor("D") != day
+                    or not _state_params_match(row, state["min_d"], state["ac"])):
+                continue
+            old = _decode_float_array(row["abs_conc_tail_bytes"])
+            current = np.asarray(state["abs_conc_tail"], dtype=float)
+            if len(old) < len(current):
+                continue
+            # 前一快照可为1199或1200根；对齐最后1199根再比较交集。
+            old = old[-len(current):]
+            if np.array_equal(old[1:], current[:-1]):
+                restored[code] = dict(state, abs_conc_tail=np.concatenate([old[:1], current]))
+    return restored
+
+
 def _state_usable_for_incremental(state: dict[str, Any], min_d: float, ac: float) -> bool:
     if not _state_params_match(state, min_d, ac):
         return False
@@ -1047,7 +1215,8 @@ def _state_usable_for_incremental(state: dict[str, Any], min_d: float, ac: float
         n_bins = int(state.get("n_bins", 0))
     except Exception:
         return False
-    return 0 < n_bins <= _chip_state_max_bins()
+    return (0 < n_bins <= _chip_state_max_bins() or
+            (n_bins == 0 and (bool(state.get("invalid_since")) or not state.get("origin_date"))))
 
 
 def _save_chip_state_cache(states: dict[str, dict[str, Any]], path: str | None = None) -> None:
@@ -1063,6 +1232,10 @@ def _save_chip_state_cache(states: dict[str, dict[str, Any]], path: str | None =
     try:
         with _CHIP_STATE_CACHE_WRITE_LOCK:
             merged_states = _load_chip_state_cache(path)
+            for code, state in states.items():
+                previous = merged_states.get(code)
+                if previous is not None and pd.Timestamp(state["last_dt"]) < pd.Timestamp(previous["last_dt"]):
+                    raise ValueError(f"筹码状态日期倒退，拒绝覆盖: {code}")
             merged_states.update(states)
 
             rows: list[dict[str, Any]] = []
@@ -1079,11 +1252,19 @@ def _save_chip_state_cache(states: dict[str, dict[str, Any]], path: str | None =
                         "chip_bytes": _encode_float_array(chip),
                         "cum_high": float(state.get("cum_high", np.nan)),
                         "cum_low": float(state.get("cum_low", np.nan)),
-                        "abs_conc_tail_bytes": _encode_float_array(abs_tail[-(CONCENTRATION_NORM_WINDOW - 1) :]),
+                        "abs_conc_tail_bytes": _encode_float_array(abs_tail[-CONCENTRATION_NORM_WINDOW:]),
                         "min_d": float(state.get("min_d", CHOUMA_MIN_D)),
                         "ac": float(state.get("ac", CHOUMA_AC)),
                         "algorithm_version": CHIP_STATE_ALGORITHM_VERSION,
+                        "origin_date": str(state.get("origin_date") or ""),
+                        "invalid_since": str(state.get("invalid_since") or ""),
                         "updated_at": updated_at,
+                        "result_tail_json": (
+                            json.dumps({"version": 1, "dates": state["result_tail"].index.strftime("%Y-%m-%d").tolist(),
+                                        "columns": state["result_tail"].columns.tolist(),
+                                        "values": state["result_tail"].to_numpy().tolist()}, separators=(",", ":"))
+                            if isinstance(state.get("result_tail"), pd.DataFrame) else None
+                        ),
                     }
                 )
             df = pd.DataFrame(rows)
@@ -1140,7 +1321,7 @@ def load_turnover_wide(
         con.close()
 
     if df.empty:
-        return pd.DataFrame(0.0, index=index, columns=columns, dtype=np.float64)
+        return pd.DataFrame(np.nan, index=index, columns=columns, dtype=np.float64)
 
     df["time"] = pd.to_datetime(df["time"], errors="coerce").dt.floor("D")
     df["htsc_code"] = df["htsc_code"].astype(str).str.strip().str.upper()
@@ -1150,7 +1331,7 @@ def load_turnover_wide(
         .reindex(columns=codes)
     )
     wide.columns = columns
-    return wide.astype(float).fillna(0.0)
+    return wide.astype(float)
 
 
 def _tdx_relative_concentration(abs_conc: np.ndarray) -> np.ndarray:
@@ -1165,6 +1346,7 @@ def _tdx_relative_concentration(abs_conc: np.ndarray) -> np.ndarray:
         mn = s.rolling(CONCENTRATION_NORM_WINDOW, min_periods=1).min().to_numpy(dtype=np.float64)
         mx = s.rolling(CONCENTRATION_NORM_WINDOW, min_periods=1).max().to_numpy(dtype=np.float64)
         out[:, ci] = _safe_divide(abs_conc[:, ci] - mn, mx - mn) * 100.0
+        out[~np.isfinite(abs_conc[:, ci]), ci] = np.nan
     return out
 
 
@@ -1179,6 +1361,7 @@ def _tdx_relative_concentration_with_tail(abs_conc: np.ndarray, tails: list[np.n
         mn = s.rolling(CONCENTRATION_NORM_WINDOW, min_periods=1).min().to_numpy(dtype=np.float64)
         mx = s.rolling(CONCENTRATION_NORM_WINDOW, min_periods=1).max().to_numpy(dtype=np.float64)
         rel = _safe_divide(joined - mn, mx - mn) * 100.0
+        rel[~np.isfinite(joined)] = np.nan
         out[:, ci] = rel[-abs_conc.shape[0] :]
     return out
 
@@ -1205,10 +1388,11 @@ def build_chip_structure_factor_bundle(
     min_d: float = CHOUMA_MIN_D,
     ac: float = CHOUMA_AC,
     parallel: bool | None = None,
+    verified_cost_replay: dict | None = None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
     """
     CYQ（fengwo/通达信对齐：对称三角峰 (H+L)/2，新增乘换手，旧筹码衰减乘换手）+ 集中总/筹码峰。
-    T: 换手率宽表，百分数刻度；缺失值在加载层 fillna(0)，NaN 日 chip 不衰减不新增。
+    T: 换手率宽表，百分数刻度；真实零换手有效，缺失输入及后续递推输出保持未知。
     """
     debug_timing = _timing_enabled()
     t0 = time.perf_counter()
@@ -1222,7 +1406,7 @@ def build_chip_structure_factor_bundle(
     if T is None:
         turnover_wide = load_turnover_wide(index, columns, base_dir=turnover_base_dir)
     else:
-        turnover_wide = _to_frame(T, index=index, columns=columns).astype(float).fillna(0.0)
+        turnover_wide = _to_frame(T, index=index, columns=columns).astype(float)
 
     h_np = np.ascontiguousarray(H.to_numpy(dtype=np.float64))
     l_np = np.ascontiguousarray(L.to_numpy(dtype=np.float64))
@@ -1269,16 +1453,24 @@ def build_chip_structure_factor_bundle(
     rel_conc_tail_inputs: list[np.ndarray] | None = None
     rel_conc_override: np.ndarray | None = None
     # valid_bar 压缩路径使用 RangeIndex，不能将其写成真实交易日期状态。
-    state_cache_enabled = isinstance(index, pd.DatetimeIndex) and _chip_state_cache_enabled() and (
+    state_cache_enabled = verified_cost_replay is None and isinstance(index, pd.DatetimeIndex) and _chip_state_cache_enabled() and (
         n_cols >= _chip_state_cache_min_cols() or _chip_state_cache_explicitly_enabled()
     )
     state_cache = _load_chip_state_cache() if state_cache_enabled else {}
     new_states: dict[str, dict[str, Any]] = {}
+    replay_states: dict[str, dict[str, Any]] = {}
     input_dates = pd.DatetimeIndex(index).floor("D") if n_rows > 0 else pd.DatetimeIndex([])
+    if state_cache_enabled and state_cache:
+        state_cache = _restore_legacy_concentration_tails(state_cache, input_dates, columns)
     state_cache_skip_reason = ""
     state_cache_checked_cols = 0
 
-    valid_bar_np = np.isfinite(c_np) & np.isfinite(h_np) & np.isfinite(l_np)
+    # 不可用H/L/C不能把真实行情日悄悄变成停牌空格；有任一行情字段即保留输入事件。
+    observed = np.isfinite(h_np) | np.isfinite(l_np) | np.isfinite(c_np) | (np.isfinite(v_np) & (v_np > 0))
+    valid_bar_np = observed.copy()
+    input_valid = (np.isfinite(h_np) & np.isfinite(l_np) & np.isfinite(c_np)
+                   & np.isfinite(v_np) & np.isfinite(t_np) & (h_np > 0)
+                   & (l_np > 0) & (c_np > 0) & (h_np >= l_np) & (v_np >= 0) & (t_np >= 0))
     state_start_rows: list[int] | None = None
     if state_cache_enabled and n_rows > 0 and n_cols > 0:
         state_start_rows = []
@@ -1292,6 +1484,21 @@ def build_chip_structure_factor_bundle(
             last_dt = pd.Timestamp(st["last_dt"]).floor("D")
             valid_after_cache = np.flatnonzero((input_dates > last_dt) & valid_bar_np[:, len(state_start_rows)])
             state_start_rows.append(int(valid_after_cache[0]) if valid_after_cache.size else n_rows)
+        if state_start_rows is None:
+            # 新股缺一份状态不能导致同批其他股票的有效种子被整体重置。
+            replay_states = {str(col): state_cache[str(col)] for col in columns
+                             if str(col) in state_cache
+                             and _state_usable_for_incremental(state_cache[str(col)], min_d, ac)}
+        # latest_state 是递推种子，不是历史结果。旧实现跳过已处理日期后，
+        # 却把这些日期的 NaN 成本转换成了 0 信号（包括组合所需的前四日）。
+        # 没有完整结果缓存时必须重放请求窗口；重放不能回写/覆盖较新的种子。
+        if state_start_rows is not None and any(
+            np.any(valid_bar_np[:start_row, ci])
+            for ci, start_row in enumerate(state_start_rows)
+        ):
+            state_cache_skip_reason = "historical_outputs_require_replay"
+            replay_states = state_cache
+            state_start_rows = None
     factor_log(
         "chip.state_cache_checked",
         enabled=state_cache_enabled,
@@ -1336,9 +1543,10 @@ def build_chip_structure_factor_bundle(
             else:
                 col_state = dict(prev_state)
             # last_dt表示本状态已处理到的行情日；筹码和滚动尾部仍只由真实K线推进。
-            col_state["last_dt"] = input_dates[-1]
-            col_state["htsc_code"] = str(col)
-            new_states[str(col)] = col_state
+            if row_pos.size:
+                col_state["last_dt"] = input_dates[-1]
+                col_state["htsc_code"] = str(col)
+                new_states[str(col)] = col_state
 
     use_numba = _use_numba(n_rows, n_cols)
     use_parallel = False if use_numba else (parallel if parallel is not None else n_cols >= 4)
@@ -1354,7 +1562,15 @@ def build_chip_structure_factor_bundle(
             max_start_row=int(max(state_start_rows)) if state_start_rows else None,
         )
         pass
-    elif state_cache_enabled and _chip_state_cache_bootstrap_enabled(n_rows, n_cols):
+    elif verified_cost_replay is not None:
+        costs_np = np.asarray(verified_cost_replay["costs"], dtype=float)
+        abs_conc_override = np.asarray(verified_cost_replay["absolute"], dtype=float)
+        rel_conc_override = np.asarray(verified_cost_replay["relative"], dtype=float)
+        if (costs_np.shape != (p_count, n_rows, n_cols)
+                or abs_conc_override.shape != (n_rows, n_cols)
+                or rel_conc_override.shape != (n_rows, n_cols)):
+            raise ValueError("已验证筹码回放矩阵形状不匹配")
+    elif state_cache_enabled and not replay_states and _chip_state_cache_bootstrap_enabled(n_rows, n_cols):
         factor_log("chip.path", path="state_bootstrap", rows=int(n_rows), cols=int(n_cols))
         costs_np = np.full((p_count, n_rows, n_cols), np.nan, dtype=np.float64)
         abs_conc_override = np.full((n_rows, n_cols), np.nan, dtype=np.float64)
@@ -1443,6 +1659,89 @@ def build_chip_structure_factor_bundle(
 
     if costs_np is None:
         raise RuntimeError("筹码成本矩阵未初始化")
+    if verified_cost_replay is None and state_start_rows is None:
+        # 全输入合法的矩阵仍走既有快路径；缺输入股票按确认后的起点严格回放。
+        strict_columns = np.flatnonzero((observed & ~input_valid).any(axis=0))
+        if len(strict_columns):
+            if abs_conc_override is None:
+                abs_conc_override = _safe_divide((costs_np[94]-costs_np[4])*100.,
+                    H.expanding(min_periods=1).max().to_numpy()-L.expanding(min_periods=1).min().to_numpy())
+            if rel_conc_override is None:
+                rel_conc_override = _tdx_relative_concentration(abs_conc_override)
+            for ci in strict_columns:
+                rows = np.flatnonzero(observed[:,ci])
+                costs, strict_state, absolute = _compute_chouma_cost_series_with_state(
+                    h_np[rows,ci],l_np[rows,ci],c_np[rows,ci],v_np[rows,ci],t_np[rows,ci],
+                    _COST_PERCENTILES,index[rows],state=None,min_d=min_d,ac=ac,use_volume=CHOUMA_USE_VOLUME)
+                costs_np[:,rows,ci]=costs
+                abs_conc_override[rows,ci]=absolute
+                rel_conc_override[rows,ci]=_tdx_relative_concentration(absolute.reshape(-1,1))[:,0]
+                if str(columns[ci]) in new_states and str(columns[ci]) not in replay_states:
+                    strict_state.update(htsc_code=str(columns[ci]))
+                    new_states[str(columns[ci])]=strict_state
+    if replay_states:
+        # 补齐历史输出与推进种子是两件事。历史重放不能覆盖递推种子；
+        # 新日期仍从原种子续算，保留累计高低点和 1200 日集中度尾部。
+        abs_conc_override = _safe_divide(
+            (costs_np[94] - costs_np[4]) * 100.0,
+            H.expanding(min_periods=1).max().to_numpy() - L.expanding(min_periods=1).min().to_numpy())
+        rel_conc_override = _tdx_relative_concentration(abs_conc_override)
+        for ci, col in enumerate(columns):
+            previous = replay_states.get(str(col))
+            row_pos = np.flatnonzero(valid_bar_np[:, ci] & (
+                (input_dates > pd.Timestamp(previous["last_dt"])) if previous is not None else True))
+            if not row_pos.size:
+                continue
+            col_costs, col_state, col_abs = _compute_chouma_cost_series_with_state(
+                h_np[row_pos, ci], l_np[row_pos, ci], c_np[row_pos, ci], v_np[row_pos, ci],
+                t_np[row_pos, ci], _COST_PERCENTILES, index[row_pos], state=previous,
+                min_d=min_d, ac=ac, use_volume=CHOUMA_USE_VOLUME)
+            costs_np[:, row_pos, ci] = col_costs
+            abs_conc_override[row_pos, ci] = col_abs
+            rel_conc_override[row_pos, ci] = _tdx_relative_concentration_with_tail(
+                col_abs.reshape(-1, 1), [np.asarray(previous["abs_conc_tail"]) if previous is not None
+                                       else np.zeros(0, dtype=np.float64)])[:, 0]
+            col_state.update(htsc_code=str(col), last_dt=input_dates[-1])
+            new_states[str(col)] = col_state
+        # 旧格式仅有末日分布，没有 result_tail。末日可以从原分布精确恢复，
+        # 不能拿较短请求窗口重新初始化的分布代替。这里只读原种子。
+        for ci, col in enumerate(columns):
+            previous = replay_states.get(str(col))
+            if previous is None:
+                continue
+            anchor = pd.Timestamp(previous["last_dt"])
+            if anchor not in index:
+                continue
+            row = index.get_loc(anchor)
+            if not valid_bar_np[row, ci]:
+                continue
+            if not int(previous.get("n_bins",0)):
+                costs_np[:,row,ci]=np.nan
+                abs_conc_override[row,ci]=np.nan
+                rel_conc_override[row,ci]=np.nan
+                continue
+            restored = np.zeros((p_count, 1), dtype=np.float64)
+            fill = _fill_costs_from_chip if _NUMBA_AVAILABLE else _fill_costs_from_chip_py
+            fill(np.asarray(previous["chip"], dtype=np.float64), float(previous["base_low"]),
+                 min_d, int(previous["n_bins"]), _COST_PERCENTILES / 100.0, restored, 0)
+            costs_np[:, row, ci] = restored[:, 0]
+            abs_tail = np.asarray(previous["abs_conc_tail"], dtype=np.float64)
+            if abs_tail.size:
+                anchor_tail = previous.get("result_tail")
+                has_anchor_result = isinstance(anchor_tail, pd.DataFrame) and anchor in anchor_tail.index
+                # 旧格式只留1199根：足够算下一天，但不足以重算缓存末日。
+                # 没有结果尾部时须从完整输入证明重放一致，不能拿1199根
+                # 冒充1200根。短窗口请求明确拒绝，避免再次静默产生错信号。
+                legacy_tail = abs_tail.size == CONCENTRATION_NORM_WINDOW - 1 and not has_anchor_result
+                if legacy_tail:
+                    positions = np.flatnonzero(valid_bar_np[:row + 1, ci])
+                    replay_tail = abs_conc_override[positions[-len(abs_tail):], ci]
+                    if (len(positions) < CONCENTRATION_NORM_WINDOW
+                            or not np.allclose(replay_tail, abs_tail, rtol=1e-10, atol=1e-10)):
+                        raise ValueError(f"{col} 旧筹码状态仅含1199根且无末日结果，需要完整历史重放，不能用短窗口补零")
+                abs_conc_override[row, ci] = abs_tail[-1]
+                if not legacy_tail:
+                    rel_conc_override[row, ci] = _tdx_relative_concentration(abs_tail.reshape(-1, 1))[-1, 0]
     t2 = time.perf_counter()
 
     c1_np, c5_np, c10_np, c15_np = (
@@ -1591,8 +1890,69 @@ def build_chip_structure_factor_bundle(
         "multi_peak_state": pd.DataFrame(multi_peak.astype(float), index=index, columns=columns),
         "chip_peak_score": pd.DataFrame(chip_peak_score, index=index, columns=columns),
     }
-    valid_bar_frame = pd.DataFrame(valid_bar_np, index=index, columns=columns)
-    factor_dfs = {name: frame.where(valid_bar_frame, 0.0) for name, frame in factor_dfs.items()}
+    # 市场日期轴中的停牌/上市前空格不推进递推；有实际行情而缺输入才污染后续状态。
+    started = np.maximum.accumulate(input_valid,axis=0) if n_rows else observed.copy()
+    for ci, col in enumerate(columns):
+        previous = state_cache.get(str(col), {})
+        if previous.get("origin_date"):
+            started[:, ci] |= input_dates >= pd.Timestamp(previous["origin_date"])
+        elif previous.get("n_bins", 0):
+            started[:, ci] |= input_dates > pd.Timestamp(previous["last_dt"])
+    contaminated = np.maximum.accumulate(observed & ~input_valid & started, axis=0) if n_rows else observed
+    for ci, col in enumerate(columns):
+        invalid_since = state_cache.get(str(col), {}).get("invalid_since")
+        if invalid_since:
+            contaminated[:, ci] |= input_dates >= pd.Timestamp(invalid_since)
+    valid_bar_frame = pd.DataFrame(valid_bar_np & input_valid & ~contaminated, index=index, columns=columns)
+    if verified_cost_replay is not None:
+        valid_bar_frame = pd.DataFrame(valid_bar_np & np.isfinite(costs_np).all(axis=0), index=index, columns=columns)
+    factor_dfs = {name: frame.where(valid_bar_frame) for name, frame in factor_dfs.items()}
+    for ci, col in enumerate(columns):
+        if n_rows and contaminated[-1, ci] and str(col) in new_states:
+            new_states[str(col)].update(chip=np.zeros(0), n_bins=0, base_low=0.0,
+                                       cum_high=np.nan, cum_low=np.nan)
+    for ci, col in enumerate(columns):
+        previous = state_cache.get(str(col), {})
+        if previous and not _state_usable_for_incremental(previous, min_d, ac):
+            previous = {}
+        tail = previous.get("result_tail")
+        if isinstance(tail, pd.DataFrame):
+            common = index.intersection(tail.index)
+            for field, values in (("high", h_np), ("low", l_np), ("close", c_np),
+                                  ("volume", v_np), ("turnover", t_np)):
+                key = "__input_" + field
+                if key in tail and not np.array_equal(
+                    tail.loc[common, key].to_numpy(), values[index.get_indexer(common), ci], equal_nan=True):
+                    raise ValueError(f"{col} 筹码缓存历史输入已改变，需要显式修复，不能沿用旧结果")
+            for name, frame in factor_dfs.items():
+                if name in tail:
+                    frame.loc[common, col] = tail.loc[common, name].to_numpy()
+        if str(col) in new_states:
+            # 日频结果需要重复回放末日，因此保存1200根；下层通用续算函数
+            # 仍返回原1199根，保持盘前/盘中调用路径及性能不变。
+            processed = valid_bar_np[:, ci].copy()
+            if previous:
+                processed &= input_dates > pd.Timestamp(previous["last_dt"])
+            prior_abs = np.asarray(previous.get("abs_conc_tail", ()), dtype=float)
+            new_states[str(col)]["abs_conc_tail"] = np.concatenate(
+                [prior_abs, abs_conc[processed, ci]])[-CONCENTRATION_NORM_WINDOW:]
+            valid_dates = index[valid_bar_np[:, ci]][-64:]
+            if previous:
+                # 只能缓存原尾部、可从种子恢复的末日及真实续算日期。
+                # 旧日期的短窗口重放只是临时结果，不可认证为持久化真值。
+                certified = valid_dates >= pd.Timestamp(previous["last_dt"])
+                if isinstance(tail, pd.DataFrame):
+                    certified |= valid_dates.isin(tail.index)
+                valid_dates = valid_dates[certified]
+            new_states[str(col)]["result_tail"] = pd.DataFrame(
+                {name: frame.loc[valid_dates, col] for name, frame in factor_dfs.items()}, index=valid_dates)
+            for field, values in (("high", h_np), ("low", l_np), ("close", c_np),
+                                  ("volume", v_np), ("turnover", t_np)):
+                new_states[str(col)]["result_tail"]["__input_" + field] = values[index.get_indexer(valid_dates), ci]
+            if isinstance(tail, pd.DataFrame):
+                merged_tail = pd.concat([tail, new_states[str(col)]["result_tail"]])
+                new_states[str(col)]["result_tail"] = merged_tail.loc[
+                    ~merged_tail.index.duplicated(keep="last")].sort_index().iloc[-64:]
 
     factor_name_map: dict[str, str] = {
         "绝对集中度": "absolute_concentration",
@@ -1737,8 +2097,11 @@ def get_factor_catalog() -> dict[str, Any]:
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # 筹码包含累计分布/累计高低点及1200根集中度。旧状态需要重放时，
+    # 1200自然日无法提供1200根K线，必须保持生产配置的固定历史起点。
+    windows = dict.fromkeys(FACTOR_LOOKBACK_DAYS, 50000)
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
     }

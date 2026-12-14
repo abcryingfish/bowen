@@ -5,7 +5,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from MACD因子 import (
+from 实盘环境.实盘因子.MACD因子 import (
     BARSLAST,
     COUNT,
     EVERY,

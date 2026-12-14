@@ -81,6 +81,7 @@ from market_data_service import (
     query_market_factor_couple_series,
     query_market_factor_snapshot,
     query_market_signal,
+    query_intraday_new_signals,
     query_morph_candlestick_signals,
     query_peak_valley_events,
     read_backtest_portfolio_attachment_file,
@@ -96,6 +97,7 @@ from qmt_company_data_service import (
 )
 from market_research_service import query_market_research_concentration
 from market_ep_service import query_market_ep
+from factor_library_compare_service import list_comparison_factors, query_factor_comparison
 from neo4j_graph_service import (
     KnowledgeGraphError,
     KnowledgeGraphQueryError,
@@ -364,6 +366,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
             self._handle_factor_validation_job_status(query)
             return
 
+        if parsed.path in ("/api/market/factor-compare", "/api/market/factor-compare/catalog"):
+            self._handle_factor_library_comparison(query, catalog=parsed.path.endswith("/catalog"))
+            return
+
         if parsed.path == "/api/market/signal":
             self._handle_market_signal(query)
             return
@@ -378,6 +384,10 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/market/factor-snapshot":
             self._handle_factor_snapshot(query)
+            return
+
+        if parsed.path == "/api/market/intraday-new-signals":
+            self._handle_intraday_new_signals(query)
             return
 
         if parsed.path == "/api/market/factor-export-rank":
@@ -1326,6 +1336,22 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self._send_factor_validation_error(exc)
 
+    def _handle_factor_library_comparison(self, query: dict[str, list[str]], *, catalog: bool = False) -> None:
+        try:
+            result = list_comparison_factors() if catalog else query_factor_comparison(
+                code=self._first_query_value(query, "code"),
+                factor=self._first_query_value(query, "factor"),
+                start=self._first_query_value(query, "from"),
+                end=self._first_query_value(query, "to"),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except FileNotFoundError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": {"code": "DATA_NOT_FOUND", "message": str(exc)}})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "COMPARE_FAILED", "message": str(exc)}})
+
     def _handle_market_signal(self, query: dict[str, list[str]]) -> None:
         try:
             result = query_market_signal(
@@ -1505,6 +1531,23 @@ class ApiRequestHandler(BaseHTTPRequestHandler):
                     }
                 },
             )
+
+    def _handle_intraday_new_signals(self, query: dict[str, list[str]]) -> None:
+        try:
+            result = query_intraday_new_signals(
+                day=self._first_query_value(query, "day"),
+                baseline_day=self._first_query_value(query, "baseline_day"),
+                signals=self._first_query_value(query, "signals"),
+            )
+            self._send_json(HTTPStatus.OK, result)
+        except MarketDataValidationError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": {"code": "INVALID_ARGUMENT", "message": str(exc)}})
+        except MarketDataNotFoundError as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"error": {"code": "DATA_NOT_FOUND", "message": str(exc)}})
+        except MarketDataError as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "MARKET_DATA_ERROR", "message": str(exc)}})
+        except Exception:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": {"code": "INTERNAL_ERROR", "message": "新增信号查询失败"}})
 
     def _handle_factor_snapshot(self, query: dict[str, list[str]]) -> None:
         try:

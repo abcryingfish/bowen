@@ -28,7 +28,8 @@ def REF(X: Any, N: int, index: pd.Index, columns: pd.Index) -> pd.DataFrame:
     return frame.shift(step)
 
 
-def _wilder_atr(H: pd.DataFrame, L: pd.DataFrame, C: pd.DataFrame, n: int) -> pd.DataFrame:
+def _wilder_atr(H: pd.DataFrame, L: pd.DataFrame, C: pd.DataFrame, n: int,
+                *, initial_states=None, final_states=None) -> pd.DataFrame:
     prev_close = C.shift(1)
     tr = pd.DataFrame(
         np.maximum.reduce(
@@ -42,7 +43,38 @@ def _wilder_atr(H: pd.DataFrame, L: pd.DataFrame, C: pd.DataFrame, n: int) -> pd
         columns=C.columns,
     )
     period = max(int(n), 1)
-    return tr.ewm(alpha=1.0 / period, adjust=False, min_periods=1).mean()
+    if initial_states is None and final_states is None:
+        return tr.ewm(alpha=1.0 / period, adjust=False, min_periods=1).mean()
+    result = pd.DataFrame(np.nan,index=C.index,columns=C.columns)
+    for code in C.columns:
+        previous = (initial_states or {}).get(code)
+        raw = tr[code]
+        if previous:
+            if str(pd.Timestamp(C.index[0]).date()) != previous["read_start"]:
+                raise ValueError(f"ATR种子日期与查询起点不一致: {code}")
+            weighted, gap = previous["atr"], int(previous["gap"])
+            prefix = ([weighted]+[np.nan]*gap) if weighted is not None else []
+            replay = pd.Series(np.r_[prefix,raw.iloc[1:].to_numpy()])
+            continued = replay.ewm(alpha=1.0/period,adjust=False,min_periods=1).mean().to_numpy()
+            result.iloc[0,result.columns.get_loc(code)] = np.nan if weighted is None else weighted
+            result.loc[C.index[1:],code] = continued[len(prefix):]
+        else:
+            result[code] = raw.ewm(alpha=1.0/period,adjust=False,min_periods=1).mean()
+        if final_states is not None and len(C):
+            pos = max(0,len(C)-40)
+            gap = 0
+            for k in range(pos,-1,-1):
+                if k == 0 and previous:
+                    gap += int(previous["gap"])
+                    break
+                if np.isfinite(raw.iloc[k]):
+                    break
+                gap += 1
+            value = result[code].iloc[pos]
+            final_states[code] = dict(read_start=str(pd.Timestamp(C.index[pos]).date()),
+                last_date=str(pd.Timestamp(C.index[-1]).date()),
+                atr=float(value) if np.isfinite(value) else None,gap=gap)
+    return result
 
 
 def build_dynamic_volatility_channel_factor_bundle(
@@ -52,6 +84,7 @@ def build_dynamic_volatility_channel_factor_bundle(
     high_window: int = 20,
     atr_window: int = 14,
     atr_multiplier: float = 1.5,
+    *, initial_states=None, final_states=None,
 ) -> dict[str, dict[str, pd.DataFrame]]:
     """
     动态波动率通道:
@@ -66,7 +99,8 @@ def build_dynamic_volatility_channel_factor_bundle(
     C = _to_frame(C, index=index, columns=columns).astype(float)
 
     recent_high_exclusive = REF(HHV(H, high_window, index, columns), 1, index, columns)
-    atr = _wilder_atr(H=H, L=L, C=C, n=atr_window)
+    atr = _wilder_atr(H=H, L=L, C=C, n=atr_window,
+        initial_states=initial_states,final_states=final_states)
     dynamic_vol_channel = recent_high_exclusive - float(atr_multiplier) * atr
     dynamic_vol_break_down = (C < dynamic_vol_channel).astype(float)
 
@@ -96,8 +130,11 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # Wilder ATR 是递推量；改变窗口起点会改变通道和临界下破信号。
+    windows = dict.fromkeys(FACTOR_LOOKBACK_DAYS, 50000)
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
+        "full_history_factor_keys": sorted(windows),
     }

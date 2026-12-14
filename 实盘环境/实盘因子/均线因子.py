@@ -5,6 +5,54 @@ import warnings
 
 import numpy as np
 import pandas as pd
+from numba import njit
+
+@njit(cache=__name__ in {"均线因子", "ZXW因子.均线因子"})
+def _zxw_fixed_window_mean(values, window):
+    """独立窗口的补偿求和，避免全历史和1300根回放的累计舍入差。"""
+    rows, columns = values.shape
+    result = np.full((rows, columns), np.nan)
+    for column in range(columns):
+        for end in range(window - 1, rows):
+            start = end - window + 1
+            anchor = values[start, column]
+            total, correction = 0.0, 0.0
+            valid = True
+            for row in range(start, end + 1):
+                value = values[row, column]
+                if not np.isfinite(value):
+                    valid = False
+                    break
+                offset = (value - anchor) - correction
+                updated = total + offset
+                correction = (updated - total) - offset
+                total = updated
+            if valid:
+                result[end, column] = anchor + total / window
+    return result
+
+
+@njit(cache=__name__ in {"均线因子", "ZXW因子.均线因子"})
+def _zxw_fixed_window_std(values, window):
+    """只依赖当前窗口的样本标准差，保持ddof=1和满窗资格。"""
+    means = _zxw_fixed_window_mean(values, window)
+    rows, columns = values.shape
+    result = np.full((rows, columns), np.nan)
+    for column in range(columns):
+        for end in range(window - 1, rows):
+            mean = means[end, column]
+            if not np.isfinite(mean):
+                continue
+            squared, correction = 0.0, 0.0
+            for row in range(end - window + 1, end + 1):
+                deviation = values[row, column] - mean
+                term = deviation * deviation - correction
+                updated = squared + term
+                correction = (updated - squared) - term
+                squared = updated
+            result[end, column] = np.sqrt(squared / (window - 1))
+    return result
+
 
 
 def _cross_down_price(price: pd.DataFrame, ma_line: pd.DataFrame) -> pd.DataFrame:
@@ -70,19 +118,44 @@ def build_moving_average_factor_bundle(
     }
 
 
-def build_ma_class_zxw_bundle(C: pd.DataFrame) -> dict[str, Any]:
+def build_ma_class_zxw_bundle(
+    C: pd.DataFrame,
+    selected_factors: Iterable[str] | None = None,
+    *,
+    compact_real_bars: bool = False,
+) -> dict[str, Any]:
     """
     通达信「均线类」0～6、全套中间量与 MA13/20/21/30/34/60/120/180/250。
     MA/STD 满窗（min_periods=周期）；无效值落盘为 0。
     """
+    if compact_real_bars:
+        # 缺行情日期不占用该股窗口；真实坏行情由调用方资格检查拦截。
+        mask = C.notna().to_numpy()
+        counts = mask.sum(axis=0)
+        width = int(counts.max()) if len(counts) else 0
+        compact = np.full((width, len(C.columns)), np.nan)
+        rows, cols = np.where(mask)
+        positions = np.cumsum(mask, axis=0)[rows, cols] - 1
+        compact[positions, cols] = C.to_numpy(dtype=float)[rows, cols]
+        output = build_ma_class_zxw_bundle(pd.DataFrame(compact, columns=C.columns), selected_factors)
+        for name, frame in output["factor_dfs"].items():
+            restored = np.full(C.shape, np.nan)
+            restored[rows, cols] = frame.to_numpy(dtype=float)[positions, cols]
+            output["factor_dfs"][name] = pd.DataFrame(restored, index=C.index, columns=C.columns)
+        return output
     index, columns = C.index, C.columns
     C = C.reindex(index=index, columns=columns).astype(float)
+    selected = (
+        {str(key).strip() for key in selected_factors if str(key).strip()}
+        if selected_factors is not None
+        else None
+    )
 
     def _ma(n: int) -> pd.DataFrame:
-        return C.rolling(window=n, min_periods=n).mean()
+        return pd.DataFrame(_zxw_fixed_window_mean(C.to_numpy(dtype=float), n), index=index, columns=columns)
 
     def _std20(series: pd.DataFrame) -> pd.DataFrame:
-        return series.rolling(window=20, min_periods=20).std()
+        return pd.DataFrame(_zxw_fixed_window_std(series.to_numpy(dtype=float), 20), index=index, columns=columns)
 
     def _nanmin_df(*dfs: pd.DataFrame) -> pd.DataFrame:
         arr = np.stack([d.to_numpy(dtype=float) for d in dfs], axis=0)
@@ -203,44 +276,49 @@ def build_ma_class_zxw_bundle(C: pd.DataFrame) -> dict[str, Any]:
     )
     ma_lei_df = pd.DataFrame(ma_lei, index=index, columns=columns).fillna(0.0)
 
-    factor_dfs: dict[str, pd.DataFrame] = {
-        "ma_13_zxw": _f(ma13),
-        "ma_20_zxw": _f(ma20),
-        "ma_21_zxw": _f(ma21),
-        "ma_30_zxw": _f(ma30),
-        "ma_34_zxw": _f(ma34),
-        "ma_60_zxw": _f(ma60),
-        "ma_120_zxw": _f(ma120),
-        "ma_180_zxw": _f(ma180),
-        "ma_250_zxw": _f(ma250),
-        "ma_min_zxw": _f(ma_min),
-        "ma_max_zxw": _f(ma_max),
-        "ma_second_max_zxw": _f(ma_second_max),
-        "chu_jun_bo_dong_max_zxw": _f(chu_jun_bo_dong),
-        "duo_tou_a_jia_zxw": _sig(duo_tou_a_jia),
-        "duo_a_zxw": _sig(duo_a),
-        "zhi_you_250_ya1_zxw": _sig(zhi_you_250_ya1),
-        "zhi_you_250_ya21_zxw": _sig(zhi_you_250_ya21),
-        "zhi_250_ya1_zhi_ping_zxw": _sig(zhi_250_ya1_zhi_ping),
-        "zhi_you_250_ya22_zxw": _sig(zhi_you_250_ya22),
-        "zhi_you_250_ya23_zxw": _sig(zhi_you_250_ya23),
-        "xiao_60_duo_zxw": _sig(xiao_60_duo),
-        "xiao_60_kong_zxw": _sig(xiao_60_kong),
-        "xiao_30_duo_zxw": _sig(xiao_30_duo),
-        "nian_ban_shuang_ya31_zxw": _sig(nian_ban_shuang_ya31),
-        "zhi_cheng1_zxw": _sig(zhi_cheng1),
-        "zhi_cheng2_zxw": _sig(zhi_cheng2),
-        "zhi_cheng3_zxw": _sig(zhi_cheng3),
-        "zhi_cheng4_zxw": _sig(zhi_cheng4),
-        "zhi_cheng5_zxw": _sig(zhi_cheng5),
-        "zhi_cheng6_zxw": _sig(zhi_cheng6),
-        "zhi_cheng_shu_zxw": _f(zhi_cheng_shu),
-        "quan_kong_tou_zxw": _sig(quan_kong_tou),
-        "da2_jun_zhi_cheng_zxw": _sig(da2_jun_zhi_cheng),
-        "zhong_duo_zhi_zxw": _sig(zhong_duo_zhi),
-        "xiao_zhi_zxw": _sig(xiao_zhi),
-        "fei_quan_po_zxw": _sig(fei_quan_po),
-        "ma_class_zxw": _f(ma_lei_df),
+    factor_values: dict[str, tuple[pd.DataFrame, Any]] = {
+        "ma_13_zxw": (ma13, _f),
+        "ma_20_zxw": (ma20, _f),
+        "ma_21_zxw": (ma21, _f),
+        "ma_30_zxw": (ma30, _f),
+        "ma_34_zxw": (ma34, _f),
+        "ma_60_zxw": (ma60, _f),
+        "ma_120_zxw": (ma120, _f),
+        "ma_180_zxw": (ma180, _f),
+        "ma_250_zxw": (ma250, _f),
+        "ma_min_zxw": (ma_min, _f),
+        "ma_max_zxw": (ma_max, _f),
+        "ma_second_max_zxw": (ma_second_max, _f),
+        "chu_jun_bo_dong_max_zxw": (chu_jun_bo_dong, _f),
+        "duo_tou_a_jia_zxw": (duo_tou_a_jia, _sig),
+        "duo_a_zxw": (duo_a, _sig),
+        "zhi_you_250_ya1_zxw": (zhi_you_250_ya1, _sig),
+        "zhi_you_250_ya21_zxw": (zhi_you_250_ya21, _sig),
+        "zhi_250_ya1_zhi_ping_zxw": (zhi_250_ya1_zhi_ping, _sig),
+        "zhi_you_250_ya22_zxw": (zhi_you_250_ya22, _sig),
+        "zhi_you_250_ya23_zxw": (zhi_you_250_ya23, _sig),
+        "xiao_60_duo_zxw": (xiao_60_duo, _sig),
+        "xiao_60_kong_zxw": (xiao_60_kong, _sig),
+        "xiao_30_duo_zxw": (xiao_30_duo, _sig),
+        "nian_ban_shuang_ya31_zxw": (nian_ban_shuang_ya31, _sig),
+        "zhi_cheng1_zxw": (zhi_cheng1, _sig),
+        "zhi_cheng2_zxw": (zhi_cheng2, _sig),
+        "zhi_cheng3_zxw": (zhi_cheng3, _sig),
+        "zhi_cheng4_zxw": (zhi_cheng4, _sig),
+        "zhi_cheng5_zxw": (zhi_cheng5, _sig),
+        "zhi_cheng6_zxw": (zhi_cheng6, _sig),
+        "zhi_cheng_shu_zxw": (zhi_cheng_shu, _f),
+        "quan_kong_tou_zxw": (quan_kong_tou, _sig),
+        "da2_jun_zhi_cheng_zxw": (da2_jun_zhi_cheng, _sig),
+        "zhong_duo_zhi_zxw": (zhong_duo_zhi, _sig),
+        "xiao_zhi_zxw": (xiao_zhi, _sig),
+        "fei_quan_po_zxw": (fei_quan_po, _sig),
+        "ma_class_zxw": (ma_lei_df, _f),
+    }
+    factor_dfs = {
+        key: converter(value)
+        for key, (value, converter) in factor_values.items()
+        if selected is None or key in selected
     }
     factor_name_map: dict[str, str] = {
         "MA13": "ma_13_zxw",
@@ -280,6 +358,11 @@ def build_ma_class_zxw_bundle(C: pd.DataFrame) -> dict[str, Any]:
         "小支": "xiao_zhi_zxw",
         "非全破": "fei_quan_po_zxw",
         "均线类": "ma_class_zxw",
+    }
+    factor_name_map = {
+        display_name: factor_key
+        for display_name, factor_key in factor_name_map.items()
+        if selected is None or factor_key in selected
     }
     return {"factor_dfs": factor_dfs, "factor_name_map": factor_name_map}
 

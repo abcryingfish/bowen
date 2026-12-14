@@ -46,9 +46,14 @@ def test_q4_indicator_uses_annual_revenue_yoy_and_roe_priority():
     )
 
     indicator = _build_q4_indicator_frame(income, roe)
-    row = indicator[indicator["end_date"].eq(pd.Timestamp("2025-12-31"))].iloc[0]
+    rows = indicator[indicator["end_date"].eq(pd.Timestamp("2025-12-31"))]
+    early, row = rows.iloc[0], rows.iloc[-1]
 
+    assert early["indicator_asof_date"] == pd.Timestamp("2026-04-20")
+    assert pd.isna(early["roe"])
+    assert early["oper_revenue_yoy"] == 25.0
     assert row["announce_date"] == pd.Timestamp("2026-04-20")
+    assert row["indicator_asof_date"] == pd.Timestamp("2026-04-21")
     assert row["roe"] == 12.0
     assert row["oper_revenue_yoy"] == 25.0
 
@@ -83,7 +88,7 @@ def test_base_threshold_matches_q4_indicators_after_announce_date_only():
     filtered, stats = apply_base_threshold_filter(bt_df, valuation, indicator)
 
     by_date = filtered.set_index(filtered["time"].dt.strftime("%Y-%m-%d"))
-    assert by_date.loc["2026-04-19", "strong_buy_signal"] == 0.0
+    assert pd.isna(by_date.loc["2026-04-19", "strong_buy_signal"])
     assert by_date.loc["2026-04-20", "strong_buy_signal"] == 1.0
     assert stats["raw_buy_signals"] == 2
     assert stats["kept_buy_signals"] == 1

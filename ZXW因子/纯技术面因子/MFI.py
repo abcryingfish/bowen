@@ -61,7 +61,7 @@ class MFI:
     def get_mfi_components(self, high_prices, low_prices, close_prices, volume, mfi_period=14):
         """向量化计算MFI核心组件"""
         # 确保索引对齐
-        df = pd.concat([high_prices, low_prices, close_prices, volume], axis=1, keys=['high', 'low', 'close', 'volume'])
+        df = pd.concat([high_prices, low_prices, close_prices, volume], axis=1, keys=['high', 'low', 'close', 'volume']).__finalize__(close_prices)
         
         # 1. 典型价格 (TP)
         typical_price = (df['high'] + df['low'] + df['close']) / 3

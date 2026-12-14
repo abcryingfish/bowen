@@ -8,7 +8,7 @@
         resizeHandler: null,
         payload: null,
         dataStatus: null,
-        range: "all",
+        range: "1",
         lineValues: [null, null],
         quantileSettings: { upper: 90, lower: 10, years: 5 },
         priceLines: [],
@@ -386,7 +386,7 @@
         led.classList.toggle("is-ok", dataOk && !alert);
         led.classList.toggle("is-error", !dataOk || alert);
         row.classList.toggle("is-alert", alert);
-        row.title = `全市场 E/P：${message}`;
+        row.title = `${row.querySelector(".model-row-name").textContent}：${message}`;
         row.setAttribute("aria-label", row.title);
         const modelBox = row.querySelector(".model-status-box");
         if (modelBox) modelBox.title = message;
@@ -512,16 +512,11 @@
             });
         });
         document.getElementById("ep-refresh")?.addEventListener("click", () => loadData(true));
-        document.getElementById("market-ep-model")?.addEventListener("click", () => {
-            document.getElementById("ep-chart")?.scrollIntoView({ behavior: "smooth", block: "start" });
-        });
     }
 
-    function init() {
+    document.addEventListener("model-unlocked", (event) => {
+        if (event.detail.id !== "market-ep") return;
         bindControls();
         loadData();
-    }
-
-    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init, { once: true });
-    else init();
+    });
 })();

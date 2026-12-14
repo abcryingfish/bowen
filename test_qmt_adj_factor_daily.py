@@ -41,8 +41,9 @@ def test_build_adj_factor_daily_uses_cumulative_backward_factor_and_2010_cutoff(
         {"htsc_code": "000001.SZ", "time": date(2010, 1, 2), "adj_factor": 2.0},
         {"htsc_code": "000001.SZ", "time": date(2010, 1, 3), "adj_factor": 6.0},
         {"htsc_code": "000001.SZ", "time": date(2010, 1, 4), "adj_factor": 6.0},
-        {"htsc_code": "000001.SZ", "time": date(2010, 1, 5), "adj_factor": 6.0},
-        {"htsc_code": "000001.SZ", "time": date(2010, 1, 6), "adj_factor": 6.0},
+        # 两个不同生效日的事件即使倍率相同，也各自参与累计：2 * 3 * 3。
+        {"htsc_code": "000001.SZ", "time": date(2010, 1, 5), "adj_factor": 18.0},
+        {"htsc_code": "000001.SZ", "time": date(2010, 1, 6), "adj_factor": 18.0},
         {"htsc_code": "000002.SZ", "time": date(2010, 1, 2), "adj_factor": 5.0},
         {"htsc_code": "000002.SZ", "time": date(2010, 1, 3), "adj_factor": 5.0},
         {"htsc_code": "000002.SZ", "time": date(2010, 1, 4), "adj_factor": 5.0},

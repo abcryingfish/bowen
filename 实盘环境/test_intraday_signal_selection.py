@@ -17,7 +17,8 @@ def state_for(code, lows, factor=1.0):
     values = np.asarray(lows, dtype=float)
     dates = pd.bdate_range(end='2026-09-23', periods=len(values)).strftime('%Y-%m-%d').tolist()
     return CodeRuntimeState(code, '2026-09-23', dates, values + .5, values + 1,
-                            values, values + .5, np.full(len(values), 1000.), 1000000., last_adj_factor=factor)
+                            values, values + .5, np.full(len(values), 1000.), 1000000., last_adj_factor=factor,
+                            quote_adj_factor=factor, quote_adj_day=DAY, quote_adj_source_hash="fixture")
 
 
 def hong_engine(states):
@@ -79,7 +80,7 @@ def test_preparation_cache_unchanged_and_rebuilt_if_history_changes(tmp_path):
     assert not db.exists()  # 派生准备不改主状态库。
 
 
-def test_new_signal_reorders_stock_and_duplicate_does_not(tmp_path):
+def test_new_and_repeated_signals_reorder_stock_and_survive_restart(tmp_path):
     board = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path/'logs')
     board._save_hits([hit(), hit(code='000002.SZ')])
     assert board.snapshot()['stocks'][0]['htsc_code'] == '000002.SZ'
@@ -88,9 +89,12 @@ def test_new_signal_reorders_stock_and_duplicate_does_not(tmp_path):
     stock = board.snapshot()['stocks'][0]
     assert stock['htsc_code'] == '000001.SZ' and len(stock['signals']) == 2
     assert stock['first_time'] == '2026-09-24 09:31:00' and stock['last_signal_time'] == second['signal_time']
-    before = board.snapshot()['stocks']
     board._save_hits([{**hit(code='000002.SZ'), 'signal_time': '2026-09-24 09:33:00'}])
-    assert board.snapshot()['stocks'] == before
+    before = board.snapshot()['stocks']
+    assert before[0]['htsc_code'] == '000002.SZ'
+    assert before[0]['last_signal_time'] == '2026-09-24 09:33:00'
+    assert before[0]['first_time'] == '2026-09-24 09:31:00'
+    assert len(before[0]['signals']) == 1
     board.select_signals([])
     board.select_signals(['hong_small_bottom'])
     reopened = web.SignalBoard(tmp_path, clock=lambda: NOW, signal_log_dir=tmp_path/'logs')

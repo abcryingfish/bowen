@@ -77,6 +77,8 @@
     .day-picker { display: flex; align-items: center; gap: 6px; position: relative; }
     .day-picker-toggle { border: 1px solid #dde3eb; border-radius: 4px; padding: 4px 9px; color: #28684f; background: white; font: inherit; font-size: 12px; }
     .day-picker-toggle:hover, .day-picker-toggle[aria-expanded="true"] { border-color: #9fcdbb; background: #f3faf6; }
+    #record-scope, #candidate-pool-open { padding: 4px 6px; border: 1px solid #cddfd6; border-radius: 4px; background: white; color: #28684f; font: inherit; font-size: 12px; cursor: pointer; }
+    .day-picker { flex-wrap: wrap; }
     .day-picker-toggle:disabled { opacity: .7; cursor: not-allowed; }
     .day-calendar { position: absolute; left: 56px; top: calc(100% + 5px); z-index: 8; width: 252px; padding: 10px; border: 1px solid #dde3eb; border-radius: 7px; background: white; box-shadow: 0 5px 18px #24324825; }
     .day-calendar[hidden] { display: none; }
@@ -432,6 +434,9 @@ body { background: var(--bg); color: var(--text); min-height: 100vh; }
 .header-center-tabs { display: flex; gap: 8px; flex-wrap: wrap; }
 .header-tab { color: var(--muted); text-decoration: none; padding: 7px 12px; border: 1px solid transparent; border-radius: 6px; font-size: 13px; }
 .header-tab.active, .header-tab:hover { color: var(--text); border-color: var(--line); background: var(--panel-soft); }
+.signal-reveal { align-self: center; padding: 5px 7px; border: 0; border-radius: 6px; background: transparent; font-size: 16px; line-height: 1; cursor: pointer; user-select: none; touch-action: manipulation; }
+.signal-reveal:hover, .signal-reveal:focus-visible { background: var(--panel-soft); outline: 1px solid var(--line); }
+.signal-options label[hidden] { display: none; }
 .eyebrow, .intro, .note, .label, #message, #market-message, .foot { color: var(--muted); }
 .panel { background: var(--panel); border-color: var(--line); }
 .control + .control, .selection, .stats { border-color: var(--line); }
@@ -444,6 +449,8 @@ input { color: var(--text); background: #0f1520; border-color: var(--line); }
 .signal-filter summary { color: #b8d3fc; background: #0f1520; border-color: var(--line); }
 .filter-menu { color: var(--text); background: var(--panel); border-color: var(--line); box-shadow: 0 5px 20px #0008; }
 th { color: var(--muted); background: #111821; border-color: var(--line); }
+.time-sort, .month-sort { display: block; width: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: inherit; white-space: nowrap; }
+.time-sort:hover, .time-sort:focus-visible, .time-sort[data-active], .month-sort:hover, .month-sort:focus-visible, th[aria-sort] > .month-sort { color: #b8d3fc; }
 td { border-color: #222d3b; }
 tbody tr:hover { background: var(--panel-soft); }
 .tag { color: #63ddb2; background: #19392e; }
@@ -452,6 +459,27 @@ tbody tr:hover { background: var(--panel-soft); }
 #empty { color: var(--muted); }
 #error { color: #ffb09b; background: #33221f; border-color: #794538; }
 #access-note { color: #96bfff; font-size: 12px; margin: 5px 0; }
+.new-signals-button, .new-signals-close, .new-signals-retry, .new-signals-link { padding: 4px 10px; border: 1px solid #355078; border-radius: 4px; color: #b8d3fc; background: #172233; font-size: 12px; }
+.new-signals-button:hover, .new-signals-close:hover, .new-signals-retry:hover, .new-signals-link:hover { border-color: var(--accent); background: #20334e; }
+.new-signals-link { display: inline-block; padding: 0 6px; line-height: 16px; white-space: nowrap; text-decoration: none; }
+.new-signals-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.new-signals-dialog { width: min(1100px, calc(100vw - 24px)); max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--panel); box-shadow: 0 18px 70px #0009; }
+.new-signals-dialog::backdrop { background: #0009; }
+#candidate-pool-dialog { width: min(440px, calc(100vw - 24px)); }
+#candidate-pool-dialog .table-wrap { overscroll-behavior: contain; }
+#candidate-pool-retry { align-self: flex-start; margin: 0 14px 12px; }
+.new-signals-dialog[open] { display: flex; flex-direction: column; }
+.new-signals-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 14px; }
+.new-signals-description { padding: 0 14px 10px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.new-signals-dialog .table-wrap { overflow: auto; min-height: 0; }
+.new-signals-dialog th { position: sticky; top: 0; z-index: 1; }
+.new-signals-status { padding: 24px 14px; text-align: center; color: var(--muted); font-size: 13px; }
+.new-signals-status[data-error="true"] { color: #ffb09b; }
+.new-signals-footer { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+body.new-signals-open { overflow: hidden; }
+#new-signals-30-day { width: auto; font: inherit; }
+#new-signals-30-issues { max-height: 6em; overflow-y: auto; }
+#new-signals-30-issues p { margin: 2px 0; }
 @media(max-width: 640px) { .page-shell-header { flex-wrap: wrap; padding: 7px 10px; gap: 6px; } .header-tab { font-size: 12px; padding: 4px 7px; } }
   </style>
   <style>
@@ -472,9 +500,9 @@ tbody tr:hover { background: var(--panel-soft); }
   </style>
 </head>
 <body>
-<header class="page-shell-header"><div class="brand">量化研究工作台</div><nav class="header-center-tabs" aria-label="页面导航"><a class="header-tab" href="../量化因子/index.html">量化因子</a><a class="header-tab" href="../量化因子有效性检验/dashboard.html">因子检验</a><a class="header-tab active" href="./index.html" aria-current="page">盘中信号</a></nav></header>
+<header class="page-shell-header"><div class="brand">量化研究工作台</div><nav class="header-center-tabs" aria-label="页面导航"><a class="header-tab" href="../量化因子/index.html">量化因子</a><a class="header-tab" href="../量化因子有效性检验/dashboard.html">因子检验</a><a class="header-tab active" href="./index.html" aria-current="page">盘中信号</a><a class="header-tab" href="../股票池/index.html">股票池</a><button id="signal-reveal" class="signal-reveal" type="button" aria-label="⭐" aria-pressed="false">⭐</button></nav></header>
 <main>
-  <div class="top"><div><div class="eyebrow">INTRADAY SIGNALS</div><h1>盘中信号</h1><div class="intro">开启计算，观察今天首次出现信号的股票。</div></div><div class="note" id="day">—</div></div>
+  <div class="top"><div><div class="eyebrow">INTRADAY SIGNALS</div><h1>盘中信号</h1><div class="intro">开启计算，观察今天出现信号的股票。默认按首次出现时间从晚到早排列。</div></div><div class="note" id="day">—</div></div>
   <div id="error" role="alert"></div>
   <div id="access-note" hidden>只读访问 · 实时行情与信号正常刷新，可在列表中筛选；采集和计算由服务器本机控制。</div>
   <section class="panel">
@@ -512,7 +540,12 @@ tbody tr:hover { background: var(--panel-soft); }
   </section>
   <section class="panel records-panel">
     <div class="list-head">
-      <div class="day-picker" id="day-picker"><h2 id="records-title">今日信号记录</h2><span class="label">查看日期</span><button id="day-picker-toggle" class="day-picker-toggle" type="button" aria-haspopup="dialog" aria-expanded="false">选择日期</button><div id="day-calendar" class="day-calendar" role="dialog" aria-label="选择有信号的日期" hidden><div class="calendar-head"><button id="calendar-prev" class="calendar-nav" type="button" aria-label="上个月">‹</button><strong id="calendar-month"></strong><button id="calendar-next" class="calendar-nav" type="button" aria-label="下个月">›</button></div><div class="calendar-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div><div id="calendar-grid" class="calendar-grid"></div><div class="calendar-hint">绿色日期表示当天有信号；灰色日期不可选。</div></div><span id="history-badge" class="history-badge" hidden>历史记录</span></div>
+      <div class="day-picker" id="day-picker"><h2 id="records-title">今日信号记录</h2><span class="label">查看日期</span><button id="day-picker-toggle" class="day-picker-toggle" type="button" aria-haspopup="dialog" aria-expanded="false">选择日期</button>
+        <select id="record-scope" aria-label="信号记录显示范围" title="范围适用于信号记录及两个新增信号弹窗。股票池取各信号日期之前最近 30 份收盘入选名单。">
+          <option value="pool">股票池</option><option value="all" selected>全市场</option>
+        </select>
+        <button id="candidate-pool-open" type="button" aria-haspopup="dialog" aria-controls="candidate-pool-dialog" disabled>当天候选股票池</button>
+        <div id="day-calendar" class="day-calendar" role="dialog" aria-label="选择有信号的日期" hidden><div class="calendar-head"><button id="calendar-prev" class="calendar-nav" type="button" aria-label="上个月">‹</button><strong id="calendar-month"></strong><button id="calendar-next" class="calendar-nav" type="button" aria-label="下个月">›</button></div><div class="calendar-week" aria-hidden="true"><span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span></div><div id="calendar-grid" class="calendar-grid"></div><div class="calendar-hint">绿色日期表示当天有信号；灰色日期不可选。</div></div><span id="history-badge" class="history-badge" hidden>历史记录</span></div>
       <div class="list-filters"><span class="label" id="filter-count" aria-live="polite"></span>
       <details class="signal-filter" id="search">
         <summary id="filter-summary">信号筛选：全部信号</summary>
@@ -521,21 +554,59 @@ tbody tr:hover { background: var(--panel-soft); }
         <div id="filter-options" class="signal-options" role="group" aria-label="筛选已出现的信号"></div>
         </div>
       </details>
+      <button id="new-signals-open" class="new-signals-button" type="button" aria-haspopup="dialog" aria-controls="new-signals-dialog" disabled>新增信号</button>
+      <button id="new-signals-30-open" class="new-signals-button" type="button" aria-haspopup="dialog" aria-controls="new-signals-30-dialog" disabled>30个交易日新增信号</button>
       </div>
     </div>
-    <div class="table-wrap"><table><thead><tr><th>股票代码</th><th>股票名称</th><th title="最新行情价格相对昨收的涨跌幅；悬停数值查看行情时间">实时涨跌幅</th><th>出现过的信号</th><th>最近新增信号</th><th>首次出现</th><th>首次信号价格</th></tr></thead><tbody id="stocks"></tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th>股票代码</th><th>股票名称</th><th title="最新行情价格相对昨收的涨跌幅；悬停数值查看行情时间">实时涨跌幅</th><th>出现过的信号</th>
+      <th><button type="button" class="time-sort" data-field="last_signal_time">最近命中 <span aria-hidden="true">↕</span></button></th>
+      <th aria-sort="descending"><button type="button" class="time-sort" data-field="first_time">首次出现 <span aria-hidden="true">↕</span></button></th>
+      <th>首次信号价格</th></tr></thead><tbody id="stocks"></tbody></table></div>
     <div id="empty">开启计算后，命中信号的股票将显示在这里。</div>
   </section>
-  <div class="foot"><span>每只股票每天一行，新增另一种信号时合并标签并移到前面；重复命中不重排。</span><span id="connection">正在连接</span></div>
-  <p class="note">先开启行情采集，首次写入成功后可开启信号计算。关闭计算保留采集；关闭采集会同时停止计算。<br>按勾选信号检测，不含洪抄底总分；新股只检测历史充足的项目。记录表示当天曾经命中，不代表当前仍满足。取消勾选和再次启用均保留当天记录。关闭浏览器不会关闭这两个后台任务。</p>
+  <div class="foot"><span>每只股票每天一行。重复命中时更新最近命中时间，保留首次时间和价格。信号消失后仍保留记录。</span><span id="connection">正在连接</span></div>
+  <p class="note">先开启行情采集，首次写入成功后可开启信号计算。关闭计算保留采集；关闭采集会同时停止计算。<br>按勾选信号检测，不含H抄底总分；新股只检测历史充足的项目。记录表示当天曾经命中，不代表当前仍满足。取消勾选和再次启用均保留当天记录。关闭浏览器不会关闭这两个后台任务。</p>
 </main>
+<dialog id="candidate-pool-dialog" class="new-signals-dialog" aria-labelledby="candidate-pool-title" aria-describedby="candidate-pool-summary">
+  <div class="new-signals-head"><h2 id="candidate-pool-title">当天候选股票池</h2><form method="dialog"><button class="new-signals-close" autofocus>关闭</button></form></div>
+  <p id="candidate-pool-summary" class="new-signals-description" role="status"></p>
+  <div class="table-wrap" id="candidate-pool-table" hidden><table><thead><tr><th scope="col">股票代码</th><th scope="col">股票名称</th></tr></thead><tbody id="candidate-pool-stocks"></tbody></table></div>
+  <button type="button" class="new-signals-retry" id="candidate-pool-retry" hidden>重新读取名单</button>
+</dialog>
+<dialog id="new-signals-dialog" class="new-signals-dialog" aria-labelledby="new-signals-title" aria-describedby="new-signals-description">
+  <div class="new-signals-head"><h2 id="new-signals-title">新增信号</h2><button id="new-signals-close" class="new-signals-close" type="button" autofocus>关闭</button></div>
+  <p id="new-signals-description" class="new-signals-description"></p>
+  <div class="table-wrap"><table><thead><tr><th>股票代码</th><th>股票名称</th><th>实时涨跌幅</th><th>当前满足的所选信号</th><th title="仅取当前满足且已勾选信号的最近命中时间；不包含其他信号" aria-sort="descending">所选信号最近命中 ↓</th><th>当日首次记录</th><th>首次记录价格</th><th>跳转</th></tr></thead><tbody id="new-signals-stocks"></tbody></table></div>
+  <div id="new-signals-status" class="new-signals-status" role="status" aria-live="polite"></div>
+  <div class="new-signals-footer"><span id="new-signals-count" aria-live="polite"></span><button id="new-signals-retry" class="new-signals-retry" type="button" hidden>重试</button></div>
+</dialog>
+<dialog id="new-signals-30-dialog" class="new-signals-dialog" aria-labelledby="new-signals-30-title">
+  <div class="new-signals-head"><h2 id="new-signals-30-title">30个交易日新增信号</h2><form method="dialog"><button class="new-signals-close" autofocus>关闭</button></form></div>
+  <div class="new-signals-description"><label>截止日期 <input type="date" id="new-signals-30-day" required></label></div>
+  <p id="new-signals-30-range" class="new-signals-description"></p>
+  <div class="table-wrap"><table><thead><tr><th>股票代码</th><th>股票名称</th><th>期间新增的信号</th>
+    <th scope="col"><button type="button" class="month-sort" data-field="firstDay">首次新增日期 <span aria-hidden="true">↕</span></button></th>
+    <th scope="col" aria-sort="descending"><button type="button" class="month-sort" data-field="lastDay">最近新增日期 <span aria-hidden="true">↓</span></button></th>
+    <th scope="col"><button type="button" class="month-sort" data-field="dayCount">新增天数 <span aria-hidden="true">↕</span></button></th>
+  </tr></thead><tbody id="new-signals-30-stocks"></tbody></table></div>
+  <details id="new-signals-30-issues" class="new-signals-description" hidden><summary>查看数据缺项</summary><div id="new-signals-30-issue-list"></div></details>
+  <div class="new-signals-footer"><span id="new-signals-30-status" role="status"></span><button type="button" class="new-signals-retry" id="new-signals-30-refresh">刷新</button></div>
+</dialog>
 <script>
 (() => {
   'use strict';
   const el = id => document.getElementById(id);
   const stockName = stock => stock.stock_name ?? '';
   let state = null, busy = false, revision = 0, pollTimer, selectionDirty = false, selectedDay = '';
+  let timeSort = null;
+  // 只控制当前文档展示，不持久化、不改变后台检测配置。
+  let hongSignalsVisible = false, revealClicks = 0, revealStartedAt = 0;
+  function isSignalVisible(signal) {
+    return hongSignalsVisible
+      || !(String(signal.name || '').includes('洪') || String(signal.key || '').startsWith('hong_'));
+  }
   let calendarMonth = '', calendarOpen = false, availableSignalDays = new Set();
+  let newSignalsComparison = null, newSignalsRequest = 0;
   let poolDirty = false, poolPreview = null;
   const poolPayload = () => ({mode: el('pool-custom').checked ? 'custom' : 'all', text: el('pool-text').value});
   const poolLabel = pool => pool?.mode === 'custom' ? `自定义 ${pool.codes.length} 只` : '全市场';
@@ -594,6 +665,7 @@ tbody tr:hover { background: var(--panel-soft); }
   function renderFilter(data) {
     const options = new Map((data.available_signals || []).map(option => [option.key, option.name]));
     for (const stock of data.stocks || []) for (const signal of stock.signals || []) options.set(signal.key, signal.name);
+    for (const [key, name] of options) if (!isSignalVisible({key, name})) options.delete(key);
     const signature = JSON.stringify([...options]);
     if (signature !== filterSignature) {
       filterSignature = signature;
@@ -631,27 +703,119 @@ tbody tr:hover { background: var(--panel-soft); }
       }
     }
     for (const input of el('signal-options').querySelectorAll('input')) {
+      input.parentElement.hidden = !isSignalVisible(options.find(option => option.key === input.value) || {key: input.value});
+      // 隐藏项保留勾选值；切换展示不丢失草稿，应用其他项也不会顺带关闭洪信号。
       if (!selectionDirty) input.checked = (data.selected_signals || []).includes(input.value);
       input.disabled = busy || data.historical_view === true || data.can_control === false;
       const ready = data.hong_ready_counts?.[input.value];
       input.parentElement.title = ready == null ? '' : `历史充足 ${ready} / ${data.prepared_code_count} 只；其余股票仅跳过此项`;
     }
-    const picked = el('signal-options').querySelectorAll('input:checked').length;
+    const picked = [...el('signal-options').querySelectorAll('input:checked')].filter(input => !input.parentElement.hidden).length;
     el('apply-selection').disabled = busy || data.historical_view === true || data.can_control === false || !selectionDirty || !options.length;
-    const active = (data.active_signals || []).map(key => options.find(option => option.key === key)?.name || key).join('、');
+    const active = (data.active_signals || []).map(key => options.find(option => option.key === key) || {key, name: key})
+      .filter(isSignalVisible).map(option => option.name).join('、');
     el('selection-status').textContent = !options.length ? '选择功能正在加载'
       : selectionDirty ? `已勾选 ${picked} 项，尚未应用`
       : data.selection_pending ? `已保存 ${picked} 项，下一轮生效；本轮：${active || '无'}`
-      : `已应用 ${picked} 项${picked ? '' : '，暂停检测，行情采集继续'}`;
+      : `已应用 ${picked} 项${(data.selected_signals || []).length ? '' : '，暂停检测，行情采集继续'}`;
   }
   function showError(message) { el('error').textContent = message; el('error').style.display = message ? 'block' : 'none'; }
+  const recordScope = el('record-scope');
+  const candidateDialog = el('candidate-pool-dialog');
+  let poolFileDay = '', poolDays = null, poolError = '', windowForDay = null;
+  let displayedCandidatePool = null;
+
+  async function loadRecordPool(fileDay) {
+    poolFileDay = fileDay;
+    poolDays = null;
+    poolError = '';
+    windowForDay = null;
+    try {
+      const response = await fetch('../股票池/selected_stocks.json', {cache: 'no-cache'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const snapshots = await response.json();
+      const days = Object.keys(snapshots).sort().map(day => ({
+        day, stocks: snapshots[day].stocks.map(([code, name]) => [code, name])
+      }));
+      if (poolFileDay !== fileDay) return;
+      poolDays = days;
+    } catch (error) {
+      if (poolFileDay !== fileDay) return;
+      poolError = '股票池名单读取失败。';
+      console.error(poolError, error);
+    }
+    if (recordScope.value === 'pool' || candidateDialog.open) renderRows();
+  }
+
+  function recordPoolFor(day) {
+    if (windowForDay?.day === day) return windowForDay;
+    const days = poolDays.filter(snapshot => snapshot.day < day).slice(-30);
+    const stocks = new Map();
+    for (const snapshot of days) for (const [code, name] of snapshot.stocks) stocks.set(code, name);
+    windowForDay = {day, stocks, count: days.length, firstDay: days[0]?.day, lastDay: days.at(-1)?.day};
+    return windowForDay;
+  }
+
+  function renderCandidatePool(pool) {
+    const summary = el('candidate-pool-summary');
+    const table = el('candidate-pool-table');
+    el('candidate-pool-retry').hidden = !poolError;
+    table.hidden = !pool?.stocks.size;
+    if (!pool) {
+      summary.textContent = poolError || '正在读取股票池名单…';
+      displayedCandidatePool = null;
+      return;
+    }
+    if (displayedCandidatePool === pool) return;
+    displayedCandidatePool = pool;
+    summary.textContent = pool.count
+      ? `查看日期 ${pool.day} · 此前 ${pool.count} 份收盘名单（${pool.firstDay} 至 ${pool.lastDay}）· 去重后 ${pool.stocks.size} 只`
+      : `${pool.day} 之前暂无已发布的股票池名单。`;
+    const rows = document.createDocumentFragment();
+    for (const code of [...pool.stocks.keys()].sort()) {
+      const row = document.createElement('tr');
+      row.insertCell().textContent = code;
+      row.insertCell().textContent = pool.stocks.get(code) || '—';
+      rows.append(row);
+    }
+    el('candidate-pool-stocks').replaceChildren(rows);
+    table.scrollTop = 0;
+  }
+
+  el('candidate-pool-open').addEventListener('click', () => {
+    calendarOpen = false; renderDayPicker(state);
+    if (poolError) poolFileDay = '';
+    candidateDialog.showModal();
+    el('candidate-pool-table').scrollTop = 0;
+    renderRows();
+  });
+  el('candidate-pool-retry').addEventListener('click', () => {
+    poolFileDay = '';
+    renderRows();
+  });
+
+  recordScope.addEventListener('change', () => {
+    if (recordScope.value === 'pool' && poolError) poolFileDay = '';
+    renderRows();
+  });
+
   function renderRows() {
-    const stocks = state?.stocks || [];
-    const rows = stocks.filter(row =>
-      (signalFilter === null || row.signals.some(signal => signalFilter.has(signal.key))));
-    el('filter-count').textContent = `显示 ${rows.length} / ${stocks.length} 只`;
+    const stocks = (state?.stocks || []).map(stock => ({...stock, signals: (stock.signals || []).filter(isSignalVisible)}))
+      .filter(stock => stock.signals.length);
+    const poolOnly = recordScope.value === 'pool';
+    const fileDay = state?.current_trading_day || state?.trading_day;
+    el('candidate-pool-open').disabled = !fileDay;
+    const needsPool = poolOnly || candidateDialog.open;
+    if (needsPool && fileDay && poolFileDay !== fileDay) loadRecordPool(fileDay);
+    const pool = needsPool && state && poolDays ? recordPoolFor(state.trading_day) : null;
+    if (candidateDialog.open) renderCandidatePool(pool);
+    const scopedStocks = poolOnly ? stocks.filter(stock => pool?.stocks.has(stock.htsc_code)) : stocks;
+    const rows = scopedStocks.filter(row =>
+      signalFilter === null || row.signals.some(signal => signalFilter.has(signal.key)));
+    const windowLabel = poolOnly && pool ? ` · 此前 ${pool.count} 份名单` : '';
+    el('filter-count').textContent = `显示 ${rows.length} / ${scopedStocks.length} 只` + windowLabel;
     const fragment = document.createDocumentFragment();
-    for (const stock of rows) {
+    for (const stock of sortStocksByTime(rows, timeSort)) {
       const tr = document.createElement('tr');
       const code = document.createElement('td'); code.className = 'code'; code.textContent = stock.htsc_code; tr.append(code);
       if (stock.in_stock_pool === false) {
@@ -668,7 +832,7 @@ tbody tr:hover { background: var(--panel-soft); }
       change.title = stock.change_quote_at ? `行情时间：${stock.change_quote_at}；相对昨收` : '暂无有效的当天行情或昨收价';
       tr.append(change);
       const signals = document.createElement('td'); signals.className = 'signals-cell';
-      for (const signal of stock.signals) { const tag = document.createElement('span'); tag.className = 'tag' + (signal.key === 'sell_factor_1_5_120' ? ' sell' : ''); tag.textContent = signal.name; tag.title = `首次出现：${signal.first_time}${state.selected_signals?.includes(signal.key) ? '' : '；当前未检测，保留历史记录'}`; signals.append(tag); }
+      for (const signal of stock.signals) { const tag = document.createElement('span'); tag.className = 'tag' + (signal.key === 'sell_factor_1_5_120' ? ' sell' : ''); tag.textContent = signal.name; tag.title = `首次出现：${signal.first_time}；最近命中：${signal.last_time || signal.first_time}${state.selected_signals?.includes(signal.key) ? '' : '；当前未检测，保留历史记录'}`; signals.append(tag); }
       tr.append(signals);
       const updated = document.createElement('td'); updated.textContent = (stock.last_signal_time || stock.first_time).slice(11); tr.append(updated);
       const time = document.createElement('td'); time.textContent = stock.first_time.slice(11); tr.append(time);
@@ -677,10 +841,424 @@ tbody tr:hover { background: var(--panel-soft); }
     }
     el('stocks').replaceChildren(fragment);
     el('empty').style.display = rows.length ? 'none' : 'block';
-    el('empty').textContent = signalFilter?.size === 0 ? '尚未选择展示信号，请展开“信号筛选”勾选或全选。'
+    el('empty').textContent = poolOnly && !pool ? (poolError ? poolError + '请重新选择“股票池”重试。' : '正在读取股票池名单…')
+      : poolOnly && !pool.count ? '查看日期之前暂无已发布的股票池名单。'
+      : poolOnly && !scopedStocks.length ? '该日已出现的信号中，没有股票匹配此股票池。'
+      : signalFilter?.size === 0 ? '尚未选择展示信号，请展开“信号筛选”勾选或全选。'
       : signalFilter !== null ? '没有符合当前筛选条件的股票。'
       : state?.enabled ? '正在观察，今日尚未出现信号。' : '开启计算后，命中信号的股票将显示在这里。';
+    el('new-signals-open').disabled = !state;
+    el('new-signals-30-open').disabled = !state;
+    if (el('new-signals-30-dialog').open) loadNewSignalWindow();
+    renderNewSignals();
   }
+  function selectNewSignalStocks(stocks, previousStocks, filter) {
+    // 两日使用同一 OR 筛选，再按完整股票代码做差集；同股增加标签不重复算新股。
+    const matches = stock => filter === null || (stock.signals || []).some(signal => filter.has(signal.key));
+    const previousCodes = new Set(previousStocks.filter(matches).map(stock => stock.htsc_code));
+    return stocks.filter(stock => matches(stock) && !previousCodes.has(stock.htsc_code)).map(stock => {
+      const signals = (stock.signals || []).filter(signal => filter === null || filter.has(signal.key));
+      const last_signal_time = signals.map(signal => signal.last_time || signal.first_time || '').sort().pop() || '';
+      return {...stock, signals, last_signal_time};
+    });
+  }
+  function sortStocksByTime(stocks, sort) {
+    const field = sort?.field || 'first_time';
+    const direction = sort?.direction === 'ascending' ? 1 : -1;
+    const time = stock => String(stock[field] || stock.first_time || '');
+    return [...stocks].sort((a, b) => direction * time(a).localeCompare(time(b))
+      || String(a.htsc_code || '').localeCompare(String(b.htsc_code || '')));
+  }
+  const timeSortButtons = document.querySelectorAll('.time-sort');
+  function updateTimeSortHeaders() {
+    for (const button of timeSortButtons) {
+      const field = button.dataset.field;
+      const active = timeSort?.field === field;
+      const direction = active ? timeSort.direction : null;
+      const header = button.closest('th');
+      if (active) header.setAttribute('aria-sort', direction);
+      else if (!timeSort && field === 'first_time') header.setAttribute('aria-sort', 'descending');
+      else header.removeAttribute('aria-sort');
+      button.toggleAttribute('data-active', active);
+      button.querySelector('span').textContent = direction === 'descending' ? '↓' : direction === 'ascending' ? '↑' : '↕';
+      button.title = direction === 'descending' ? '点击按时间从早到晚排列' : direction === 'ascending' ? '点击恢复默认排序' : '点击按时间从晚到早排列';
+    }
+  }
+  for (const button of timeSortButtons) {
+    button.addEventListener('click', () => {
+      const field = button.dataset.field;
+      if (timeSort?.field !== field) timeSort = {field, direction: 'descending'};
+      else if (timeSort.direction === 'descending') timeSort = {field, direction: 'ascending'};
+      else timeSort = null;
+      updateTimeSortHeaders();
+      renderRows();
+    });
+  }
+  updateTimeSortHeaders();
+  function newSignalsMarketApiBase() {
+    // 从现有看板 resolveApiBaseUrl 复制并独立适配；不引入共享看板脚本。
+    const candidates = [];
+    const params = new URLSearchParams(location.search);
+    for (const key of ['api', 'api_base']) if (params.get(key)) candidates.push(params.get(key));
+    try { candidates.push(localStorage.getItem('RESULTS_API_BASE'), localStorage.getItem('API_BASE_URL')); } catch (_) {}
+    for (const value of candidates) {
+      const raw = String(value || '').trim();
+      if (!raw) continue;
+      try {
+        const url = new URL(/^https?:\/\//i.test(raw) ? raw : `http://${raw}`);
+        if (url.protocol === 'http:' || url.protocol === 'https:') return url.origin;
+      } catch (_) {}
+    }
+    if (location.protocol === 'https:') return location.origin;
+    const base = new URL(location.origin); base.port = '8000'; return base.origin;
+  }
+  function previousTradingDayFromBars(bars, day) {
+    const days = (Array.isArray(bars) ? bars : []).filter(bar =>
+      typeof bar.time === 'number' && Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0)
+      .map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10)).filter(value => value < day);
+    return days.sort().pop() || '';
+  }
+  async function readNewSignalTradingDay(day) {
+    const end = Date.parse(`${day}T00:00:00Z`) / 1000;
+    const base = newSignalsMarketApiBase();
+    let lastError;
+    for (const code of ['000001.SH', '399001.SZ']) {
+      try {
+        const query = new URLSearchParams({code, from: String(end - 62 * 86400), to: String(end - 1), limit: '64'});
+        const data = await api(`${base}/api/market/index/bars?${query}`);
+        const previous = previousTradingDayFromBars(data.bars, day);
+        if (previous) return previous;
+        lastError = new Error('本地指数日线缺少此前交易日期，请更新指数日线后重试');
+      } catch (error) { lastError = error; }
+    }
+    throw new Error(`无法读取上一交易日：${lastError?.message || '请确认行情 API 和指数日线可用'}`);
+  }
+  function renderNewSignals() {
+    if (!el('new-signals-dialog').open || !state) return;
+    const day = state.trading_day;
+    const status = el('new-signals-status');
+    el('new-signals-stocks').replaceChildren();
+    el('new-signals-retry').hidden = true;
+    status.hidden = false; status.dataset.error = 'false';
+    el('new-signals-count').textContent = '';
+    const selected = (state.available_signals || []).filter(isSignalVisible)
+      .filter(signal => signalFilter === null || signalFilter.has(signal.key)).map(signal => signal.key).sort();
+    const selectionKey = selected.join(',');
+    const poolOnly = recordScope.value === 'pool';
+    const scopeLabel = poolOnly ? '股票池' : '全市场';
+    if (!selected.length) {
+      newSignalsRequest++; newSignalsComparison = null;
+      el('new-signals-description').textContent = '按所选信号比较：上一交易日收盘没有，今天当前实时有；收盘后使用收盘结果。';
+      status.textContent = '尚未选择展示信号，请关闭弹窗后勾选信号。';
+      return;
+    }
+    const pool = poolOnly && poolDays ? recordPoolFor(day) : null;
+    if (poolOnly && !pool?.stocks.size) {
+      el('new-signals-description').textContent = day + ' · 股票池';
+      status.textContent = pool ? '查看日期之前的候选股票池为空。' : poolError || '正在读取股票池名单…';
+      status.dataset.error = String(Boolean(poolError));
+      el('new-signals-retry').hidden = !poolError;
+      return;
+    }
+    if (!newSignalsComparison || newSignalsComparison.day !== day || newSignalsComparison.selectionKey !== selectionKey) {
+      newSignalsComparison = {day, selectionKey, baselineDay: '', status: 'loading', stocks: [], refreshing: false};
+      loadNewSignalBaseline(day);
+    }
+    const baselineDay = newSignalsComparison.baselineDay;
+    const mode = newSignalsComparison.meta?.mode === 'close' ? '收盘结果' : '当前实时结果';
+    el('new-signals-description').textContent = `${scopeLabel} · ${day} ${mode} 对比上一交易日${baselineDay ? ` ${baselineDay}` : ''}收盘；两日均按所选信号任意命中（OR）筛选，只显示昨天没有、今天有的股票及当前满足的所选标签。日内曾触发但现已消失的不计入。`;
+    if (newSignalsComparison.status === 'loading') {
+      status.textContent = '正在读取昨日收盘和今日当前信号…';
+      return;
+    }
+    if (newSignalsComparison.status === 'error') {
+      status.textContent = `对比失败：${newSignalsComparison.error}`; status.dataset.error = 'true';
+      el('new-signals-retry').hidden = false;
+      return;
+    }
+    if (!newSignalsComparison.refreshing && Date.now() - newSignalsComparison.fetchedAt >= 2000) loadNewSignalBaseline(day);
+    const recordedByCode = new Map((state.stocks || []).map(stock => [stock.htsc_code, stock]));
+    const signalNames = new Map((state.available_signals || []).map(signal => [signal.key, signal.name]));
+    const scopedStocks = pool ? newSignalsComparison.stocks.filter(stock => pool.stocks.has(stock.htsc_code)) : newSignalsComparison.stocks;
+    const currentStocks = scopedStocks.map(stock => {
+      const recorded = recordedByCode.get(stock.htsc_code) || {};
+      return {...recorded, ...stock, stock_name: recorded.stock_name || stock.stock_name || '', signals: stock.signals.map(signal => {
+        const hit = (recorded.signals || []).find(item => item.key === signal.key) || {};
+        return {...hit, ...signal, name: signalNames.get(signal.key) || hit.name || signal.key};
+      })};
+    });
+    const rows = selectNewSignalStocks(currentStocks, [], new Set(selected))
+      .sort((a, b) => String(b.last_signal_time || '').localeCompare(String(a.last_signal_time || ''))
+        || String(a.htsc_code || '').localeCompare(String(b.htsc_code || '')));
+    const fragment = document.createDocumentFragment();
+    // 复制主表展示逻辑独立适配弹窗，不改变主表的排序、字段或信号计算。
+    for (const stock of rows) {
+      const tr = document.createElement('tr');
+      const code = document.createElement('td'); code.className = 'code'; code.textContent = stock.htsc_code; tr.append(code);
+      const name = document.createElement('td'); name.textContent = stockName(stock) || '—'; tr.append(name);
+      const change = document.createElement('td'), pct = stock.change_pct;
+      const validPct = typeof pct === 'number' && Number.isFinite(pct);
+      const roundedPct = validPct ? Math.round(pct * 100) / 100 : null;
+      change.className = 'change' + (roundedPct > 0 ? ' up' : roundedPct < 0 ? ' down' : '');
+      change.textContent = validPct ? `${roundedPct > 0 ? '+' : ''}${roundedPct.toFixed(2)}%` : '—';
+      change.title = stock.change_quote_at ? `行情时间：${stock.change_quote_at}；相对昨收`
+        : state.historical_view ? '历史记录不使用今天行情，实时涨跌幅不适用' : '暂无有效的当天行情或昨收价';
+      tr.append(change);
+      const signals = document.createElement('td'); signals.className = 'signals-cell';
+      for (const signal of stock.signals || []) {
+        const tag = document.createElement('span'); tag.className = 'tag' + (signal.key === 'sell_factor_1_5_120' ? ' sell' : '');
+        tag.textContent = signal.name;
+        tag.title = `当前值：${signal.value}；来源：${signal.source === 'formal' ? '正式收盘' : signal.source === 'intraday_close' ? '收盘行情快照' : '当前盘中快照'}；行情时间：${signal.quote_at || '收盘日值'}；计算时间：${signal.calculated_at || '正式日值'}；所选信号首次：${signal.first_time || '无命中日志'}；最近命中：${signal.last_time || signal.first_time || '无命中日志'}`;
+        signals.append(tag);
+      }
+      tr.append(signals);
+      const updated = document.createElement('td'); updated.textContent = (stock.last_signal_time || '').slice(11) || '—'; updated.title = stock.last_signal_time || '没有对应所选信号的命中日志'; tr.append(updated);
+      const time = document.createElement('td'); time.textContent = (stock.first_time || '').slice(11) || '—'; time.title = stock.first_time || ''; tr.append(time);
+      const price = document.createElement('td'); price.textContent = stock.first_price == null || !Number.isFinite(Number(stock.first_price)) ? '—' : Number(stock.first_price).toFixed(2); tr.append(price);
+      const action = document.createElement('td'), link = document.createElement('a');
+      const destination = new URL('/量化因子/index.html', location.origin);
+      const params = new URLSearchParams(location.search);
+      for (const key of ['api', 'api_base']) {
+        const value = params.get(key);
+        if (value) destination.searchParams.set(key, value);
+      }
+      destination.searchParams.set('code', stock.htsc_code);
+      link.href = destination.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      link.className = 'new-signals-link'; link.textContent = '量化因子 ↗';
+      link.title = `在新窗口查看 ${stockName(stock) || stock.htsc_code}（${stock.htsc_code}）的量化因子`;
+      action.append(link); tr.append(action);
+      fragment.append(tr);
+    }
+    el('new-signals-stocks').replaceChildren(fragment);
+    status.hidden = rows.length > 0;
+    status.textContent = signalFilter?.size === 0 ? '尚未选择展示信号，请关闭弹窗后勾选信号。' : '当前筛选下没有新增股票。';
+    const meta = newSignalsComparison.meta || {};
+    const warnings = [];
+    if (meta.unknown_previous_count) warnings.push(`${poolOnly ? '全市场中' : ''}${meta.unknown_previous_count} 只缺昨日完整收盘值，已排除`);
+    if (meta.unavailable_current_signals?.length) warnings.push(`暂无当前值：${meta.unavailable_current_signals.map(key => signalNames.get(key) || key).join('、')}`);
+    el('new-signals-count').textContent = `新增 ${rows.length} 只 · ${mode} · 随主列表每 2 秒检查更新${warnings.length ? ' · ' + warnings.join('；') : ''}`;
+  }
+  async function loadNewSignalBaseline(day) {
+    const request = ++newSignalsRequest;
+    const comparison = newSignalsComparison;
+    if (!comparison) return;
+    comparison.refreshing = true;
+    let baselineDay = comparison.baselineDay;
+    try {
+      if (!baselineDay) baselineDay = await readNewSignalTradingDay(day);
+      if (request !== newSignalsRequest || newSignalsComparison !== comparison || !el('new-signals-dialog').open || state?.trading_day !== day) return;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(baselineDay || '') || baselineDay >= day) throw new Error('交易日期数据不匹配，请重试');
+      const knownDays = state.available_signal_days || [];
+      if (knownDays.some(known => known > baselineDay && known < day)) throw new Error('本地指数交易日期尚未更新，请更新指数日线后重试');
+      const query = new URLSearchParams({day, baseline_day: baselineDay, signals: comparison.selectionKey});
+      const data = await api(`${newSignalsMarketApiBase()}/api/market/intraday-new-signals?${query}`);
+      if (request !== newSignalsRequest || newSignalsComparison !== comparison || !el('new-signals-dialog').open || state?.trading_day !== day) return;
+      if (data.day !== day || data.baseline_day !== baselineDay || !Array.isArray(data.stocks)) throw new Error('对比数据日期或内容不匹配，请重试');
+      newSignalsComparison = {...comparison, baselineDay, status: 'ready', stocks: data.stocks, meta: data.meta || {}, fetchedAt: Date.now(), refreshing: false};
+    } catch (error) {
+      if (request !== newSignalsRequest || newSignalsComparison !== comparison || !el('new-signals-dialog').open || state?.trading_day !== day) return;
+      newSignalsComparison = {...comparison, baselineDay, status: 'error', stocks: [], error: error.message, refreshing: false};
+    }
+    renderNewSignals();
+  }
+  const monthDialog = el('new-signals-30-dialog');
+  const monthEnd = el('new-signals-30-day');
+  let monthQueryKey = null, monthRequest = 0;
+  let monthRows = [], monthSortField = 'lastDay', monthDescending = true;
+  const monthSortButtons = monthDialog.querySelectorAll('.month-sort');
+  let monthOpenedForDay = '';
+  window.getNewSignalWindowContext = () => state ? {
+    end: monthOpenedForDay === state.trading_day && monthEnd.value && monthEnd.validity.valid
+      ? monthEnd.value : state.trading_day,
+    signals: state.available_signals.filter(isSignalVisible)
+      .filter(s => signalFilter === null || signalFilter.has(s.key)).map(s => s.key)
+  } : null;
+
+  function renderSortedMonthRows() {
+    monthRows.sort((a, b) => {
+      const difference = monthSortField === 'dayCount' ? a.dayCount - b.dayCount
+        : a[monthSortField].localeCompare(b[monthSortField]);
+      return (monthDescending ? -difference : difference) || a.code.localeCompare(b.code);
+    });
+    const fragment = document.createDocumentFragment();
+    for (const item of monthRows) fragment.append(item.row);
+    el('new-signals-30-stocks').replaceChildren(fragment);
+  }
+
+  for (const button of monthSortButtons) {
+    button.addEventListener('click', () => {
+      const field = button.dataset.field;
+      monthDescending = field === monthSortField ? !monthDescending : true;
+      monthSortField = field;
+      for (const headerButton of monthSortButtons) {
+        const active = headerButton === button;
+        const header = headerButton.closest('th');
+        if (active) header.setAttribute('aria-sort', monthDescending ? 'descending' : 'ascending');
+        else header.removeAttribute('aria-sort');
+        headerButton.querySelector('span').textContent = active ? (monthDescending ? '↓' : '↑') : '↕';
+      }
+      renderSortedMonthRows();
+    });
+  }
+
+  async function readNewSignalWindowDays(end, currentDay, recordedDays, quoteDay) {
+    const endStamp = Date.parse(end + 'T00:00:00Z') / 1000;
+    let lastError;
+    for (const code of ['000001.SH', '399001.SZ']) {
+      try {
+        const params = new URLSearchParams({code, from: endStamp - 96 * 86400, to: endStamp + 86399, limit: '96'});
+        const data = await api(newSignalsMarketApiBase() + '/api/market/index/bars?' + params);
+        const days = new Set(data.bars.filter(bar => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0)
+          .map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10)).filter(day => day <= end));
+        // 当日指数日线可能尚未落盘，有真实当日命中或行情时仍纳入盘中比较。
+        if (end === currentDay && (recordedDays.includes(end) || quoteDay === end)) days.add(end);
+        // 最早一日只给首个统计日提供比较基准。
+        const ordered = [...days].sort().slice(-31);
+        if (ordered.length < 31) throw new Error('交易日历史不足，需有最近 30 个交易日及首日前一交易日的数据');
+        if (recordedDays.some(day => day > ordered[0] && day <= end && !days.has(day))) {
+          throw new Error('指数日线未覆盖已知信号日期');
+        }
+        return ordered.slice(1).map((day, i) => ({day, baseline_day: ordered[i]}));
+      } catch (error) { lastError = error; }
+    }
+    throw lastError;
+  }
+
+  function mergeNewSignalWindow(results) {
+    const byCode = new Map();
+    // 结果按交易日顺序传入，日期集合同时防止同股同日重复计数。
+    for (const {day, stocks} of results) {
+      for (const stock of stocks) {
+        const code = stock.htsc_code;
+        if (!byCode.has(code)) byCode.set(code, {code, name: '', days: new Set(), signals: new Set()});
+        const item = byCode.get(code);
+        if (stock.stock_name) item.name = stock.stock_name;
+        item.days.add(day);
+        for (const signal of stock.signals) item.signals.add(signal.key);
+      }
+    }
+    return [...byCode.values()].map(item => ({...item, days: [...item.days].sort()}));
+  }
+
+  async function loadNewSignalWindow(force = false) {
+    if (!monthDialog.open || !state) return;
+    const end = monthEnd.value;
+    const selected = state.available_signals.filter(isSignalVisible)
+      .filter(signal => signalFilter === null || signalFilter.has(signal.key));
+    const signals = selected.map(signal => signal.key).sort().join(',');
+    const poolOnly = recordScope.value === 'pool';
+    const scopeLabel = poolOnly ? '股票池（逐日筛选）' : '全市场';
+    const queryKey = [end, signals, scopeLabel, poolOnly ? poolFileDay : '', poolOnly && !poolDays ? poolError || 'loading' : ''].join('|');
+    if (!force && monthQueryKey === queryKey) return;
+    monthQueryKey = queryKey;
+    const request = ++monthRequest;
+    const status = el('new-signals-30-status');
+    const issues = el('new-signals-30-issues');
+    const description = el('new-signals-30-range');
+    issues.hidden = true; issues.open = false;
+    monthRows = [];
+    el('new-signals-30-stocks').replaceChildren();
+    description.textContent = '';
+    if (!end || !monthEnd.validity.valid) {
+      status.textContent = '请选择有效的截止日期，最晚可选 ' + monthEnd.max + '。';
+      return;
+    }
+    const signalNames = selected.map(s => s.name).join('、');
+    description.textContent = scopeLabel + ' · 截至 ' + end + ' 的最近 30 个交易日';
+    if (!signals) { status.textContent = '请先在页面的“信号筛选”中勾选信号。'; return; }
+    if (poolOnly && !poolDays) {
+      status.textContent = poolError || '正在读取股票池名单…';
+      return;
+    }
+    const names = new Map(selected.map(signal => [signal.key, signal.name]));
+    const base = newSignalsMarketApiBase();
+    status.textContent = '正在读取交易日期…';
+    try {
+      const days = await readNewSignalWindowDays(end, state.current_trading_day,
+        state.available_signal_days || [], (state.last_quote_at || '').slice(0, 10));
+      if (request !== monthRequest) return;
+      description.textContent = scopeLabel + ' · ' + days[0].day + ' 至 ' + days.at(-1).day + '（共 30 个交易日） · ' + signalNames;
+      const results = [], warnings = [];
+      // 只在打开、更换条件或手动刷新时逐日查询，主表轮询不会重复读取整月。
+      for (const pair of days) {
+        if (request !== monthRequest) return;
+        status.textContent = '正在读取 ' + pair.day + '（' + (results.length + 1) + '/' + days.length + '）…';
+        try {
+          const params = new URLSearchParams({...pair, signals});
+          const data = await api(base + '/api/market/intraday-new-signals?' + params);
+          if (request !== monthRequest) return;
+          if (data.day !== pair.day || data.baseline_day !== pair.baseline_day || !Array.isArray(data.stocks)) {
+            throw new Error('返回的交易日期或股票列表不匹配');
+          }
+          if (poolOnly) {
+            const pool = recordPoolFor(pair.day);
+            results.push({day: pair.day, stocks: data.stocks.filter(stock => pool.stocks.has(stock.htsc_code))});
+            if (!pool.count) warnings.push(pair.day + ' 之前暂无已发布的股票池名单');
+          } else {
+            results.push(data);
+          }
+          const missing = data.meta?.unavailable_current_signals || [];
+          const unknown = data.meta?.unknown_previous_count || 0;
+          if (missing.length) warnings.push(pair.day + ' 缺少当日值：' + missing.map(key => names.get(key) || key).join('、'));
+          if (unknown) warnings.push(pair.day + (poolOnly ? ' 全市场有 ' : ' 有 ') + unknown + ' 只股票缺少前一交易日完整值，已排除');
+        } catch (error) {
+          results.push(null);
+          warnings.push(pair.day + ' 未计入：' + error.message);
+        }
+      }
+      if (request !== monthRequest) return;
+      const confirmed = results.filter(Boolean);
+      const stocks = mergeNewSignalWindow(confirmed);
+      for (const stock of stocks) {
+        const row = document.createElement('tr');
+        const code = row.insertCell();
+        const url = new URL('/量化因子/index.html', location.origin);
+        url.searchParams.set('code', stock.code);
+        for (const [key, value] of new URLSearchParams(location.search)) {
+          if (key === 'api' || key === 'api_base') url.searchParams.set(key, value);
+        }
+        const link = document.createElement('a');
+        link.className = 'new-signals-link'; link.href = url.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+        link.textContent = stock.code; code.append(link);
+        row.insertCell().textContent = stock.name || '—';
+        row.insertCell().textContent = [...stock.signals].map(key => names.get(key) || key).join('、');
+        row.insertCell().textContent = stock.days[0];
+        row.insertCell().textContent = stock.days.at(-1);
+        const count = row.insertCell(); count.textContent = stock.days.length; count.title = stock.days.join('、');
+        monthRows.push({row, code: stock.code, firstDay: stock.days[0], lastDay: stock.days.at(-1), dayCount: stock.days.length});
+      }
+      renderSortedMonthRows();
+      el('new-signals-30-issue-list').replaceChildren(...warnings.map(message => {
+        const line = document.createElement('p'); line.textContent = message; return line;
+      }));
+      issues.hidden = !warnings.length;
+      status.textContent = (confirmed.length ? '已确认新增 ' + stocks.length + ' 只（已去重）' : '暂无可核实的交易日结果')
+        + ' · 已读取 ' + confirmed.length + ' / ' + days.length + ' 个交易日'
+        + ' · 最近比较日 ' + days.at(-1).day + (warnings.length ? ' · 有数据缺项' : '');
+    } catch (error) {
+      if (request === monthRequest) status.textContent = '读取失败：' + error.message;
+    }
+  }
+
+  el('new-signals-30-open').addEventListener('click', () => {
+    if (!state) return;
+    calendarOpen = false; renderDayPicker(state); el('search').open = false;
+    monthEnd.max = state.current_trading_day || state.trading_day;
+    monthEnd.value = state.trading_day;
+    monthOpenedForDay = state.trading_day;
+    monthDialog.showModal(); document.body.classList.add('new-signals-open');
+    loadNewSignalWindow(true);
+  });
+  monthEnd.addEventListener('change', () => loadNewSignalWindow());
+  el('new-signals-30-refresh').addEventListener('click', () => {
+    if (recordScope.value === 'pool' && poolError) loadRecordPool(poolFileDay);
+    loadNewSignalWindow(true);
+  });
+  monthDialog.addEventListener('close', () => {
+    monthRequest++; monthQueryKey = null;
+    document.body.classList.remove('new-signals-open'); el('new-signals-30-open').focus();
+  });
+
   function renderDayPicker(data) {
     const days = Array.isArray(data.available_signal_days) ? data.available_signal_days : [];
     availableSignalDays = new Set(days);
@@ -722,10 +1300,12 @@ tbody tr:hover { background: var(--panel-soft); }
   }
   function selectDay(day) {
     if (!availableSignalDays.has(day) || busy) return;
-    selectedDay = day; calendarMonth = day.slice(0, 7); calendarOpen = false; revision++;
+    selectedDay = day; calendarMonth = day.slice(0, 7); calendarOpen = false;
+    const version = ++revision;
     el('day-calendar').hidden = true; el('day-picker-toggle').setAttribute('aria-expanded', 'false');
-    api(`/api/status?day=${encodeURIComponent(day)}`).then(data => { render(data); showError(''); })
-      .catch(error => showError(error.message));
+    api(`/intraday-signals/status?day=${encodeURIComponent(day)}`).then(data => {
+      if (version === revision && selectedDay === day) { render(data); showError(''); }
+    }).catch(error => { if (version === revision) showError(error.message); });
   }
   function render(data) {
     state = data;
@@ -779,17 +1359,45 @@ tbody tr:hover { background: var(--panel-soft); }
     const response = await fetch(path.replace(/^\/api(?=\/)/, '/api/intraday-signals'), {method, cache:'no-store', signal:AbortSignal.timeout(10000),
       ...(payload === undefined ? {} : {headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)})});
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || '请求失败');
+    if (!response.ok) {
+      const message = typeof data.error === 'string' ? data.error : data.error?.message;
+      throw new Error(typeof message === 'string' && message.trim() ? message : '请求失败');
+    }
+    if (data.available_signals) {
+      const renameBuySignal = signals => {
+        const buy = signals.find(signal => signal.key === 'total_buy_signal');
+        if (buy) buy.name = '次强买入信号';
+      };
+      renameBuySignal(data.available_signals);
+      for (const stock of data.stocks || []) renameBuySignal(stock.signals || []);
+    }
     return data;
   }
   async function poll() {
     if (busy) { pollTimer = setTimeout(poll, 2000); return; }
     const version = revision;
-    const query = selectedDay ? `?day=${encodeURIComponent(selectedDay)}` : '';
-    try { const data = await api(`/api/status${query}`); if (version === revision && !busy) { render(data); showError(''); } }
-    catch (error) { if (version === revision && !busy) { showError(`连接失败：${error.message}`); el('connection').textContent = '服务未连接'; el('toggle').disabled = true; el('market-toggle').disabled = true; el('apply-selection').disabled = true; for (const id of ['pool-check','pool-apply','pool-reset','pool-all','pool-custom','pool-text']) el(id).disabled = true; } }
+    // 今日视图跨日后继续跟随当天；只有历史日期/待切换日期固定查询 day。
+    const query = selectedDay && (state?.historical_view || selectedDay !== state?.current_trading_day)
+      ? `?day=${encodeURIComponent(selectedDay)}` : '';
+    // 状态读取跟随主站，兼容外网将 /api/ 统一分流至 8000 的部署。
+    try { const data = await api(`/intraday-signals/status${query}`); if (version === revision && !busy) { render(data); showError(''); } }
+    catch (error) { if (version === revision && !busy) { showError(`连接失败：${error.message}`); el('connection').textContent = '服务未连接'; if (el('new-signals-dialog').open) el('new-signals-count').textContent = '连接失败，当前显示为上次成功读取的数据'; el('toggle').disabled = true; el('market-toggle').disabled = true; el('apply-selection').disabled = true; for (const id of ['pool-check','pool-apply','pool-reset','pool-all','pool-custom','pool-text']) el(id).disabled = true; } }
     finally { pollTimer = setTimeout(poll, 2000); }
   }
+  el('signal-reveal').addEventListener('click', event => {
+    // 以输入事件时间判断整个 3 秒窗口，避免主线程延迟处理造成误判。
+    const now = event.timeStamp;
+    if (!revealClicks || now - revealStartedAt > 3000) {
+      revealClicks = 1; revealStartedAt = now;
+    } else revealClicks++;
+    if (revealClicks < 10) return;
+    hongSignalsVisible = !hongSignalsVisible; revealClicks = 0; revealStartedAt = 0;
+    el('signal-reveal').setAttribute('aria-pressed', String(hongSignalsVisible));
+    if (state) render(state);
+  });
+  document.addEventListener('click', event => {
+    if (!el('signal-reveal').contains(event.target)) { revealClicks = 0; revealStartedAt = 0; }
+  });
   el('day-picker-toggle').addEventListener('click', () => {
     if (busy || !availableSignalDays.size) return;
     calendarOpen = !calendarOpen; renderDayPicker(state);
@@ -859,7 +1467,38 @@ tbody tr:hover { background: var(--panel-soft); }
   });
   el('filter-all').addEventListener('click', () => { signalFilter = null; saveFilter(); if (state) renderFilter(state); renderRows(); });
   el('filter-none').addEventListener('click', () => { signalFilter = new Set(); saveFilter(); if (state) renderFilter(state); renderRows(); });
+  el('new-signals-open').addEventListener('click', () => {
+    if (!state) return;
+    el('search').open = false; calendarOpen = false; renderDayPicker(state);
+    newSignalsRequest++; newSignalsComparison = null;
+    el('new-signals-dialog').showModal(); document.body.classList.add('new-signals-open');
+    renderNewSignals();
+  });
+  el('new-signals-close').addEventListener('click', () => el('new-signals-dialog').close());
+  el('new-signals-dialog').addEventListener('close', () => {
+    newSignalsRequest++; newSignalsComparison = null;
+    document.body.classList.remove('new-signals-open'); el('new-signals-open').focus();
+  });
+  el('new-signals-dialog').addEventListener('click', event => {
+    if (event.target !== el('new-signals-dialog')) return;
+    const bounds = event.target.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) event.target.close();
+  });
+  el('new-signals-retry').addEventListener('click', () => {
+    if (recordScope.value === 'pool' && poolError) loadRecordPool(poolFileDay);
+    newSignalsRequest++; newSignalsComparison = null; renderNewSignals();
+  });
   window.addEventListener('pagehide', () => clearTimeout(pollTimer));
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    timeSort = null;
+    updateTimeSortHeaders();
+    // 浏览器后退恢复页面缓存时也重新隐藏，并恢复状态轮询。
+    hongSignalsVisible = false; revealClicks = 0; revealStartedAt = 0;
+    el('signal-reveal').setAttribute('aria-pressed', 'false');
+    if (state) render(state);
+    clearTimeout(pollTimer); poll();
+  });
   poll();
 })();
 </script>
@@ -882,7 +1521,11 @@ window.PAGE_VIEW = "intraday-signals";
 (function (global) {
     const PAGES = [
         { id: "intraday-signals", file: "../%E7%9B%98%E4%B8%AD%E4%BF%A1%E5%8F%B7/index.html", label: "盘中信号" },
+        { id: "stock-pool", file: "../股票池/index.html", label: "股票池" },
         { id: "chart", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90/index.html", label: "\u91cf\u5316\u56e0\u5b50" },
+        { id: "morph", file: "../形态面/index.html", label: "形态面" },
+        { id: "sentiment", file: "../舆情面/index.html", label: "舆情面" },
+        { id: "fundamental", file: "../基本面/index.html", label: "基本面" },
         { id: "quant-model", file: "../%E9%87%8F%E5%8C%96%E6%A8%A1%E5%9E%8B/index.html", label: "量化模型" },
         { id: "factor-validation", file: "../%E9%87%8F%E5%8C%96%E5%9B%A0%E5%AD%90%E6%9C%89%E6%95%88%E6%80%A7%E6%A3%80%E9%AA%8C/dashboard.html", label: "\u91cf\u5316\u56e0\u5b50\u6709\u6548\u6027\u68c0\u9a8c" },
         { id: "results", file: "../%E7%BB%93%E6%9E%9C%E5%B1%95%E7%A4%BA/index.html", label: "\u6210\u679c\u5c55\u793a" },
@@ -1570,6 +2213,58 @@ window.PAGE_VIEW = "intraday-signals";
         saveHudPos(c.left, c.top, dock);
     }
 
+    let chatFrame = null;
+    const chatOpenKey = "hong-local-chat-open-v1";
+
+    function positionChat() {
+        if (!chatFrame || chatFrame.dataset.positioned === "true") return;
+        const cluster = document.getElementById("edge-float-cluster");
+        const dockRight = !cluster || cluster.getBoundingClientRect().left > global.innerWidth / 2;
+        chatFrame.style.left = dockRight ? "12px" : "auto";
+        chatFrame.style.right = dockRight ? "auto" : "12px";
+    }
+
+    function mountChat() {
+        if (global !== global.top || chatFrame) return;
+        chatFrame = document.createElement("iframe");
+        chatFrame.id = "hong-chat-frame";
+        chatFrame.title = "博闻助手 · 本地对话";
+        chatFrame.src = "../ika/助手.html";
+        chatFrame.style.cssText = "position:fixed;bottom:12px;width:min(392px,calc(100vw - 82px));height:min(510px,calc(100dvh - 24px));border:0;background:transparent;color-scheme:normal;z-index:10052;";
+        document.body.append(chatFrame);
+        positionChat();
+    }
+
+    function unmountChat() {
+        chatFrame?.remove();
+        chatFrame = null;
+    }
+
+    function restoreChat() {
+        if (global !== global.top) return;
+        try {
+            // 升级前已有聊天或草稿的标签页也能接续；旧版关闭时会删除会话。
+            if (!global.sessionStorage.getItem(chatOpenKey) && global.sessionStorage.getItem("hong-local-chat-v1")) {
+                global.sessionStorage.setItem(chatOpenKey, "1");
+            }
+            if (global.sessionStorage.getItem(chatOpenKey) === "1") mountChat();
+            else unmountChat();
+        } catch (_) {
+            // 浏览器禁止使用会话存储时，悬浮导航仍可使用。
+        }
+    }
+
+    global.addEventListener("pageshow", restoreChat);
+    global.addEventListener("pagehide", unmountChat);
+    global.addEventListener("resize", positionChat);
+    global.addEventListener("message", event => {
+        if (chatFrame && event.source === chatFrame.contentWindow && event.origin === location.origin
+            && event.data === "hong-chat-close") {
+            unmountChat();
+            document.getElementById("edge-float-hud")?.focus();
+        }
+    });
+
     function initEdgeFloatHud(options) {
         if (global.__edgeFloatHudInitialized) {
             return;
@@ -1593,6 +2288,24 @@ window.PAGE_VIEW = "intraday-signals";
         let drag = false;
         let moved = false;
         let ptrId = null;
+        let hudClicks = 0;
+
+        function openChat() {
+            hideMenuImmediate();
+            if (global !== global.top) return;
+            global.sessionStorage.setItem(chatOpenKey, "1");
+            mountChat();
+        }
+
+        hud.addEventListener("dblclick", event => {
+            if (event.button !== 0 || moved) return;
+            event.preventDefault(); openChat();
+        });
+        hud.addEventListener("keydown", event => {
+            if (event.key === "Enter" && event.shiftKey) {
+                event.preventDefault(); event.stopImmediatePropagation(); openChat();
+            }
+        });
         let sx = 0;
         let sy = 0;
         let ox = 0;
@@ -1717,6 +2430,7 @@ window.PAGE_VIEW = "intraday-signals";
                 cluster.style.right = "auto";
                 cluster.style.bottom = "auto";
                 saveHudPos(left, top, dock);
+                positionChat();
                 if (menu && menu.classList.contains("is-open")) {
                     positionMenu();
                 }
@@ -1882,8 +2596,17 @@ window.PAGE_VIEW = "intraday-signals";
         };
 
         hideMenuImmediate();
+        hud.addEventListener("click", (event) => {
+            // 拖动结束也可能产生 click，只有有效点按才计数。
+            if (event.button !== 0 || (event.detail > 0 && moved)) return;
+            if (++hudClicks === 10) {
+                hudClicks = 0;
+                navigateFn("../ika/index.html");
+            }
+        });
         hud.addEventListener("keydown", (event) => {
             if (event.key === "Enter" || event.key === " ") {
+                if (!event.repeat) hud.click();
                 event.preventDefault(); showMenu();
                 menu.querySelector("button")?.focus();
             }
@@ -1911,6 +2634,7 @@ window.PAGE_VIEW = "intraday-signals";
         });
 
         global.addEventListener("pagehide", () => {
+            hudClicks = 0;
             persistHudPosition(cluster);
         });
     }
@@ -1923,6 +2647,7 @@ window.PAGE_VIEW = "intraday-signals";
     global.initEdgeFloatHud = initEdgeFloatHud;
 
     function autoInitEdgeFloatHud() {
+        restoreChat();
         if (global.__edgeFloatHudInitialized) {
             return;
         }

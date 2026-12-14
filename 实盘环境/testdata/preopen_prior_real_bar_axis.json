@@ -1,0 +1,37 @@
+{
+  "source": "outputs/v6_full_library_boundary_20261119/frozen_inputs_final",
+  "target": "2026-11-18",
+  "codes": [
+    "000001.SZ",
+    "002129.SZ",
+    "600678.SH",
+    "688228.SH"
+  ],
+  "fields": "adjusted historical OHLC, volume and multiplier; last 1304 real bars per stock",
+  "expected_prior": {
+    "000001.SZ": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "002129.SZ": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "600678.SH": [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "688228.SH": [
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

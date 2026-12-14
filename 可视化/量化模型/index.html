@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#05050a">
     <title>量化模型 | 博闻投资</title>
     <link rel="icon" type="image/png" href="../shared/assets/bothwin-logo.png">
-    <link rel="stylesheet" href="../shared/edge_float.css?v=20261026-quant-model">
+    <link rel="stylesheet" href="../shared/edge_float.css?v=20261202-site-nav">
     <style>
         :root {
             color-scheme: dark;
@@ -21,6 +21,28 @@
         }
 
         * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+
+        .unlock-dialog {
+            width: min(360px, calc(100% - 32px));
+            padding: 24px;
+            border: 1px solid #384157;
+            border-radius: 14px;
+            color: var(--text);
+            background: #10131f;
+        }
+        .unlock-dialog::backdrop { background: rgba(3, 5, 11, .75); }
+        .unlock-dialog h2 { margin: 0 0 20px; font-size: 18px; }
+        .unlock-dialog label { color: var(--muted); font-size: 13px; }
+        .unlock-dialog input {
+            width: 100%; margin-top: 8px; padding: 10px 12px;
+            border: 1px solid #556077; border-radius: 6px;
+            color: var(--text); background: var(--bg); font: inherit;
+        }
+        .unlock-dialog input:focus { outline: 2px solid var(--cyan); }
+        .unlock-error { min-height: 18px; margin: 8px 0; color: #ff8998; font-size: 12px; }
+        .unlock-actions { display: flex; justify-content: flex-end; gap: 8px; }
+        .unlock-actions button { min-height: 34px; padding-inline: 16px; font-size: 13px; }
 
         body {
             min-width: 320px;
@@ -353,7 +375,7 @@
                 <span class="brand-caption">QUANT / MODEL WORKSPACE</span>
             </div>
         </div>
-        <span id="data-status" class="status-tag" role="status">
+        <span id="data-status" class="status-tag" role="status" data-status-for="market-ep" hidden>
             <span class="model-header-status" aria-hidden="true"></span>
             <span id="data-status-text">正在检查本地数据</span>
         </span>
@@ -364,9 +386,9 @@
             <p class="panel-kicker">MODEL CATALOG</p>
             <h2>模型目录</h2>
             <div class="model-list">
-                <button id="market-ep-model" class="model-row is-active" type="button" aria-current="page">
-                    <span class="model-row-name">全市场E/P</span>
-                    <span class="model-status-box" title="正在检查数据状态">
+                <button id="market-ep-model" class="model-row" type="button" data-model-id="market-ep" aria-haspopup="dialog">
+                    <span class="model-row-name">博闻全市场模型</span>
+                    <span class="model-status-box" title="待解锁">
                         <span id="market-ep-led" class="model-status-led" aria-hidden="true"></span>
                     </span>
                 </button>
@@ -377,59 +399,25 @@
             <section class="page-heading">
                 <p class="eyebrow">QUANT MODEL CENTER</p>
                 <h1>量化模型</h1>
-                <p>全市场 E/P 历史数据与盈利收益率变化。</p>
+                <p id="model-hint">请选择模型，输入密码后查看详情。</p>
             </section>
 
-            <section class="ep-panel glass-panel" aria-label="全市场E/P图表">
-                <header class="ep-panel-head">
-                    <div>
-                        <h2 class="ep-title">全市场 E/P 历史曲线</h2>
-                        <span id="ep-period" class="ep-subtitle">正在读取本地 E/P 汇总</span>
-                    </div>
-                    <div class="ep-metrics" aria-live="polite">
-                        <div class="ep-metric">
-                            <span class="ep-metric-label">全市场 E/P</span>
-                            <strong id="ep-latest" class="ep-metric-value">--</strong>
-                        </div>
-                        <div class="ep-metric">
-                            <span class="ep-metric-label">有效利润市值覆盖</span>
-                            <strong id="ep-coverage" class="ep-metric-value">--</strong>
-                        </div>
-                    </div>
-                </header>
-                <div class="ep-toolbar">
-                    <div class="ep-range" role="group" aria-label="图表区间">
-                        <button type="button" data-ep-range="all" class="is-active" aria-pressed="true">全部</button>
-                        <button type="button" data-ep-range="5" aria-pressed="false">5年</button>
-                        <button type="button" data-ep-range="3" aria-pressed="false">3年</button>
-                        <button type="button" data-ep-range="1" aria-pressed="false">1年</button>
-                    </div>
-                    <button id="ep-refresh" class="ep-refresh" type="button" title="重新读取本地汇总">刷新</button>
-                </div>
-                <div class="ep-legend" aria-label="图例">
-                    <span class="legend-item"><span class="legend-line" aria-hidden="true"></span>E/P（含亏损股） · 纵轴单位：%</span>
-                </div>
-                <div id="ep-chart" class="chart-mount">
-                    <div class="chart-placeholder">等待加载 E/P 数据</div>
-                </div>
-                <div class="ep-lines" role="group" aria-label="自定义横线">
-                    <div class="ep-quantile-settings" role="group" aria-label="历史分位横线设置">
-                        <strong>历史分位自动计算</strong>
-                        <label for="ep-upper-percentile">上尾百分位 <input id="ep-upper-percentile" type="number" min="0" max="100" step="0.1">%</label>
-                        <label for="ep-lower-percentile">下尾百分位 <input id="ep-lower-percentile" type="number" min="0" max="100" step="0.1">%</label>
-                        <label for="ep-quantile-years">回溯年数 <input id="ep-quantile-years" type="number" min="1" max="100" step="1">年</label>
-                        <button id="ep-quantile-apply" class="ep-refresh" type="button" disabled>计算并应用</button>
-                        <span id="ep-quantile-result" class="ep-quantile-result" aria-live="polite">可随时调整分位与回溯年数；设置自动保存。计算结果使用下方共用横线，可继续拖动或手动修改。</span>
-                    </div>
-                    <span>自定义横线</span>
-                    <label for="ep-line-1">上尾区 <input id="ep-line-1" type="number" step="0.01" placeholder="例如 8" aria-describedby="ep-lines-hint">%</label>
-                    <label for="ep-line-2">下尾区 <input id="ep-line-2" type="number" step="0.01" placeholder="例如 4" aria-describedby="ep-lines-hint">%</label>
-                    <span id="ep-lines-hint" class="ep-lines-hint">单位：%（5 表示 5%）。填写后可上下拖动横线，数值同步更新；清空即移除，设置自动保存在当前浏览器，下次打开继续使用。最新 E/P 低于两条线的较小值或高于较大值时，左侧模型闪红提醒。</span>
-                </div>
-                <p class="ep-footnote">口径：当日有效沪深 A 股样本的归母净利润 TTM 合计 ÷ 总市值合计，包含亏损股。覆盖率仅衡量本地数据内部样本覆盖，不保证覆盖历史退市股，也不含北交所。E/P 为估值指标，不是买卖提示。</p>
-            </section>
+            <div id="model-panels"></div>
         </main>
     </div>
+
+    <dialog id="model-unlock" class="unlock-dialog" aria-labelledby="unlock-title">
+        <form id="unlock-form">
+            <h2 id="unlock-title">解锁模型</h2>
+            <label for="model-password">模型密码</label>
+            <input id="model-password" type="password" autocomplete="off" required autofocus aria-describedby="unlock-error">
+            <p id="unlock-error" class="unlock-error" role="alert"></p>
+            <div class="unlock-actions">
+                <button id="unlock-cancel" class="ep-refresh" type="button">取消</button>
+                <button class="ep-refresh" type="submit">解锁</button>
+            </div>
+        </form>
+    </dialog>
 
     <div id="edge-float-cluster" class="edge-float-cluster" data-dock="right">
         <div id="edge-float-hud" class="edge-float-hud" role="note" aria-label="侧边浮标">
@@ -441,10 +429,11 @@
 
     <script>window.PAGE_VIEW = "quant-model";</script>
     <script defer src="../shared/lightweight-charts.standalone.production.js"></script>
-    <script defer src="../shared/edge_float_nav.js?v=20261026-quant-model"></script>
+    <script defer src="../shared/edge_float_nav.js?v=20261202-site-nav"></script>
     <script defer src="../shared/edge_float_mangekyo_canvas.js"></script>
-    <script defer src="../shared/edge_float_hud.js"></script>
-    <script defer src="./market_ep.js?v=20261028-ep-quantiles-v8"></script>
+    <script defer src="../shared/edge_float_hud.js?v=20261202-site-nav"></script>
+    <script defer src="./market_ep.js?v=20261208-default-1y"></script>
+    <script defer src="./model_catalog.js?v=20261201"></script>
 </body>
 
 </html>

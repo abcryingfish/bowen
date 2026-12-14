@@ -274,7 +274,8 @@ _FACTOR_DISPLAY_TO_INTERNAL: dict[str, tuple[str, ...]] = {
     "放量1.8倍": ("volume_surge_1_8x", "放量1.8倍"),
     "放量2倍": ("volume_surge_2x", "放量2倍"),
     "放量3倍": ("volume_surge_3x", "放量3倍"),
-    "总买入信号": ("total_buy_signal",),
+    "次买入信号": ("total_buy_signal",),
+    "总买入信号": ("total_buy_signal",),  # 兼容已保存的旧名称
     "总买入信号改": ("total_buy_signal_adjusted",),
     "总买入信号（去两弱）": ("total_buy_signal_no_two_weak",),
     "总买入超强底": ("super_strong_bottom",),
@@ -294,6 +295,8 @@ _FACTOR_DISPLAY_TO_INTERNAL: dict[str, tuple[str, ...]] = {
     "卖出因子（1.5-60）": ("sell_factor_1_5_60",),
     "卖出因子（2-60）": ("sell_factor_2_60",),
     "卖出因子（1.5-120）": ("sell_factor_1_5_120",),
+    "卖出因子（无量能过滤）": ("sell_factor_no_volume_filter",),
+    "卖出信号（个股与二级行业15日背离）": ("sell_stock_industry_divergence_15d",),
     "卖出因子（2-120）": ("sell_factor_2_120",),
 }
 
@@ -478,7 +481,10 @@ def _build_month_partition_paths(base_path: Path, start: pd.Timestamp, end: pd.T
 
 
 def _build_factor_partition_paths(factor_name: str, start: pd.Timestamp, end: pd.Timestamp) -> list[str]:
-    factor_base = SIGNAL_DAILY_BASE_PATH / f"{FACTOR_DIR_PREFIX}{_sanitize_factor_dir_name(factor_name)}"
+    factor_dir = _sanitize_factor_dir_name(factor_name)
+    if factor_dir in {"次买入信号", "总买入信号"} and (SIGNAL_DAILY_BASE_PATH / "factor=total_buy_signal").is_dir():
+        factor_dir = "total_buy_signal"
+    factor_base = SIGNAL_DAILY_BASE_PATH / f"{FACTOR_DIR_PREFIX}{factor_dir}"
     if not factor_base.exists():
         return []
     return _build_month_partition_paths(factor_base, start, end)

@@ -40,6 +40,7 @@ class RealtimeFactorCoreTest(unittest.TestCase):
                 low_history=np.array([9.5, 10.5]), close_history=np.array([10.0, 11.0]),
                 volume_history=np.array([100.0, 110.0]), float_shares=1_000_000.0,
                 last_adj_factor=2.0,
+                quote_adj_factor=2.0, quote_adj_day="2026-07-17", quote_adj_source_hash="test_verified",
             ),
             "000002.SZ": CodeRuntimeState(
                 htsc_code="000002.SZ", state_date="2026-07-16",
@@ -47,6 +48,7 @@ class RealtimeFactorCoreTest(unittest.TestCase):
                 open_history=np.array([20.0]), high_history=np.array([20.5]),
                 low_history=np.array([19.5]), close_history=np.array([20.0]),
                 volume_history=np.array([200.0]), float_shares=1_000_000.0,
+                quote_adj_factor=1.0, quote_adj_day="2026-07-17", quote_adj_source_hash="test_verified",
             ),
         }
 
@@ -71,6 +73,37 @@ class RealtimeFactorCoreTest(unittest.TestCase):
         self.assertEqual(second["close"].loc["TODAY", "000001.SZ"], 26.0)
         cache.clear()
         self.assertEqual(cache._frames, {})
+
+    def test_retained_columns_match_cold_frames_on_exit_return_and_axis_change(self) -> None:
+        states = self._cache_states()
+        first, second = states
+        quotes = {code: dict(open=12., high=13., low=11., last_price=12.) for code in states}
+        cache = _HistoricalFrameCache()
+        cache.retain_inactive_columns = True
+        for active, expected_generation in [
+            ([first, second], 1), ([first], 1), ([first, second], 1),
+            ([second], 2),  # 只有 first 覆盖较早的历史日期。
+        ]:
+            quotes[second]["last_price"] += 0.1
+            current = {code: quotes[code] for code in active}
+            frames = cache.get_frames(states, current, active)
+            self.assertEqual(cache.generation, expected_generation)
+            for field, frame in frames.items():
+                pd.testing.assert_frame_equal(frame.loc[:, active],
+                                              _frame_for_codes(states, current, active, field))
+
+    def test_retained_columns_invalidate_on_changed_adjustment(self) -> None:
+        states = self._cache_states()
+        first, second = states
+        quotes = {code: dict(open=12., high=13., low=11., last_price=12.) for code in states}
+        cache = _HistoricalFrameCache()
+        cache.retain_inactive_columns = True
+        cache.get_frames(states, quotes, [first, second])
+        cache.get_frames(states, {first: quotes[first]}, [first])
+        states[second].quote_adj_factor = 3.
+        frames = cache.get_frames(states, quotes, [first, second])
+        self.assertEqual(cache.generation, 2)
+        self.assertEqual(frames["close"].loc["TODAY", second], 36.)
 
     def test_engine_release_memory_clears_session_states_and_caches(self) -> None:
         states = self._cache_states()
@@ -153,6 +186,7 @@ class RealtimeFactorCoreTest(unittest.TestCase):
             open_history=np.array([10.0, 11.0]), high_history=np.array([10.0, 11.0]),
             low_history=np.array([10.0, 11.0]), close_history=np.array([10.0, 11.0]),
             volume_history=np.array([100.0, 110.0]), float_shares=1_000_000.0,
+            quote_adj_factor=1.0, quote_adj_day="2026-07-17", quote_adj_source_hash="test_verified",
         )
         short_state = CodeRuntimeState(
             htsc_code="300614.SZ", state_date="2026-07-16",
@@ -160,6 +194,7 @@ class RealtimeFactorCoreTest(unittest.TestCase):
             open_history=np.array([20.0]), high_history=np.array([20.0]),
             low_history=np.array([20.0]), close_history=np.array([20.0]),
             volume_history=np.array([200.0]), float_shares=1_000_000.0,
+            quote_adj_factor=1.0, quote_adj_day="2026-07-17", quote_adj_source_hash="test_verified",
         )
 
         frame = _frame_for_codes(
@@ -176,12 +211,13 @@ class RealtimeFactorCoreTest(unittest.TestCase):
         self.assertTrue(np.isnan(frame.loc["2026-07-15", "300614.SZ"]))
         self.assertEqual(frame.loc["TODAY", "300614.SZ"], 21.0)
 
-    def test_current_realtime_price_uses_last_backward_adjustment_factor(self) -> None:
+    def test_current_realtime_price_uses_verified_today_adjustment_factor(self) -> None:
         state = CodeRuntimeState(
             htsc_code="000001.SZ", state_date="2026-07-16", history_dates=["2026-07-16"],
             open_history=np.array([20.0]), high_history=np.array([22.0]), low_history=np.array([19.0]),
             close_history=np.array([21.0]), volume_history=np.array([100.0]), float_shares=1_000_000.0,
             last_adj_factor=2.0, last_adj_factor_date="2026-07-16",
+            quote_adj_factor=2.0, quote_adj_day="2026-07-17", quote_adj_source_hash="test_verified",
         )
         frame = _frame_for_codes(
             {"000001.SZ": state},

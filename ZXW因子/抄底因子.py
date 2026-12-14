@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 
 from MACD因子 import (
+    _checkpoint_operator,
     BARSLAST,
     COUNT,
     EVERY,
@@ -34,7 +35,8 @@ def _to_frame(x: Any, index: pd.Index, columns: pd.Index, dtype: Any = None) -> 
     return result.astype(dtype) if dtype is not None else result
 
 
-def _barscount(C: pd.DataFrame) -> pd.DataFrame:
+@_checkpoint_operator("BARSCOUNT")
+def _barscount(C: pd.DataFrame, index=None, columns=None) -> pd.DataFrame:
     values = C.astype(float).to_numpy()
     rows, cols = values.shape
     out = np.zeros((rows, cols), dtype=np.int64)
@@ -123,7 +125,7 @@ def build_bottom_fishing_factor_bundle(
     L = _to_frame(L, index=index, columns=columns).astype(float)
     C = _to_frame(C, index=index, columns=columns).astype(float)
 
-    barscount_c = _barscount(C)
+    barscount_c = _barscount(C, C.index, C.columns)
 
     ref_c_1 = REF(C, 1, index, columns)
     ref_h_1 = REF(H, 1, index, columns)
@@ -930,8 +932,15 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # K线底、逃顶和笔状态均含前次事件/累计引用。整组原已读取全历史，
+    # 单独补算其短窗口字段时也必须沿用同一历史起点。
+    local_shapes = {"positive_volume", "positive_shape_volume", "pure_positive_volume",
+                    "negative_shape_volume", "flat_positive_volume", "diff_price_positive_volume",
+                    "diff_shape_positive_volume", "negative_volume", "pure_negative_volume"}
+    windows = {key: (value if key in local_shapes else FULL_HISTORY_LOOKBACK_DAYS)
+               for key, value in FACTOR_LOOKBACK_DAYS.items()}
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": FULL_HISTORY_LOOKBACK_DAYS,
+        "factor_lookback_days": windows,
     }

@@ -108,6 +108,9 @@ def build_liquidity_factor_bundle(
     *,
     stock_codes: set[str] | list[str] | tuple[str, ...],
     source_glob: str = DEFAULT_TURNOVER_GLOB,
+    valid_bar: pd.DataFrame | None = None,
+    initial_states: dict | None = None,
+    final_states: dict | None = None,
 ) -> dict[str, Any]:
     index = pd.DatetimeIndex(pd.to_datetime(C.index)).floor("D")
     target_codes = sorted(
@@ -134,15 +137,40 @@ def build_liquidity_factor_bundle(
     source = source.set_index(["time", "htsc_code"]).sort_index()
     value = source["trading_value"].unstack("htsc_code").reindex(index=index, columns=target_codes).astype(float)
     turnover = source["turnover_rate"].unstack("htsc_code").reindex(index=index, columns=target_codes).astype(float)
-    returns = C.reindex(index=index, columns=target_codes).astype(float).pct_change(fill_method=None)
-    safe_value = value.where(value > 0.0)
-
-    factor_dfs["avg_trading_value_20d"] = value.rolling(20, min_periods=20).mean()
-    factor_dfs["avg_trading_value_60d"] = value.rolling(60, min_periods=60).mean()
-    factor_dfs["avg_turnover_20d"] = turnover.rolling(20, min_periods=20).mean()
-    factor_dfs["avg_turnover_60d"] = turnover.rolling(60, min_periods=60).mean()
-    factor_dfs["amihud_20d"] = (returns.abs() / safe_value).rolling(20, min_periods=20).mean()
-    factor_dfs["trading_value_volatility_20d"] = safe_value.pct_change(fill_method=None).rolling(20, min_periods=20).std()
-    zero_value_flag = value.le(0.0).where(value.notna()).astype(float)
-    factor_dfs["zero_trading_value_ratio_20d"] = zero_value_flag.rolling(20, min_periods=20).mean()
+    close = C.reindex(index=index, columns=target_codes).astype(float)
+    # 必须以行情记录是否存在判断日期，不能因换手率/成交额缺失删掉真实K线。
+    observed = (valid_bar.reindex(index=index, columns=target_codes).fillna(False).astype(bool)
+                if valid_bar is not None else close.notna() | value.notna() | turnover.notna())
+    if initial_states is not None or final_states is not None:
+        from 因子热缓存管理 import compute_numerical_checkpoint
+        def values_bundle(C,V,T):
+            safe_value=V.where(V>0.0)
+            return {"factor_dfs":{
+                "avg_trading_value_20d":V.rolling(20,min_periods=20).mean(),
+                "avg_trading_value_60d":V.rolling(60,min_periods=60).mean(),
+                "avg_turnover_20d":T.rolling(20,min_periods=20).mean(),
+                "avg_turnover_60d":T.rolling(60,min_periods=60).mean(),
+                "amihud_20d":(C.pct_change(fill_method=None).abs()/safe_value).rolling(20,min_periods=20).mean(),
+                "trading_value_volatility_20d":safe_value.pct_change(fill_method=None).rolling(20,min_periods=20).std(),
+                "zero_trading_value_ratio_20d":V.le(0.0).where(V.notna()).astype(float).rolling(20,min_periods=20).mean(),
+            },"factor_name_map":dict(FACTOR_NAME_MAP),"bundle_id":BUNDLE_ID}
+        output,states=compute_numerical_checkpoint(values_bundle,dict(C=close,V=value,T=turnover),
+            initial_states=initial_states,valid_bar=observed,window=80,context_bars=2,owner=BUNDLE_ID)
+        if final_states is not None:final_states.update(states)
+        return output
+    for code in target_codes:
+        dates = index[observed[code].to_numpy()]
+        v, t, c = value.loc[dates, code], turnover.loc[dates, code], close.loc[dates, code]
+        safe_value = v.where(v > 0.0)
+        outputs = {
+            "avg_trading_value_20d": v.rolling(20, min_periods=20).mean(),
+            "avg_trading_value_60d": v.rolling(60, min_periods=60).mean(),
+            "avg_turnover_20d": t.rolling(20, min_periods=20).mean(),
+            "avg_turnover_60d": t.rolling(60, min_periods=60).mean(),
+            "amihud_20d": (c.pct_change(fill_method=None).abs() / safe_value).rolling(20, min_periods=20).mean(),
+            "trading_value_volatility_20d": safe_value.pct_change(fill_method=None).rolling(20, min_periods=20).std(),
+            "zero_trading_value_ratio_20d": v.le(0.0).where(v.notna()).astype(float).rolling(20, min_periods=20).mean(),
+        }
+        for name, values in outputs.items():
+            factor_dfs[name].loc[dates, code] = values.to_numpy()
     return {"bundle_id": BUNDLE_ID, "factor_dfs": factor_dfs, "factor_name_map": dict(FACTOR_NAME_MAP)}

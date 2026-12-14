@@ -59,6 +59,8 @@ def _existing_factor_partition_paths(
     end_dt: pd.Timestamp,
 ) -> list[str]:
     factor_dir = _sanitize_factor_dir_name(factor_name)
+    if factor_dir in {"次买入信号", "总买入信号"} and (base_path / "factor=total_buy_signal").is_dir():
+        factor_dir = "total_buy_signal"
     paths: list[str] = []
     for year, month in _iter_year_month(start_dt, end_dt):
         month_dir = base_path / f"factor={factor_dir}" / f"year={year}" / f"month={month:02d}"
@@ -363,6 +365,7 @@ def _load_factor_frame(
 
 
 def _combine_rule_columns(df: pd.DataFrame, rules: list[FactorRule], operator: str) -> pd.Series:
+    """保留条件三态：OR有真即真，AND有假即假，其余未知继续未知。"""
     if not rules:
         return pd.Series(False, index=df.index)
     hits = []
@@ -404,7 +407,7 @@ def _combine_rule_columns(df: pd.DataFrame, rules: list[FactorRule], operator: s
                         & (rank_position <= float(rule.max_percentile or 0.0))
                     )
                 hit.loc[selected.index] = selected
-            hits.append(hit)
+            hits.append(hit.astype("boolean").mask(~valid, pd.NA))
             continue
         if rule.operator == "gt":
             hit = value > rule.threshold
@@ -420,11 +423,12 @@ def _combine_rule_columns(df: pd.DataFrame, rules: list[FactorRule], operator: s
             hit = value.between(float(rule.value_min), float(rule.value_max), inclusive="both")
         else:
             hit = value >= rule.threshold
-        hits.append(valid & hit)
-    hit_df = pd.concat(hits, axis=1)
-    if operator == "or":
-        return hit_df.any(axis=1)
-    return hit_df.all(axis=1)
+        hits.append(hit.astype("boolean").mask(~valid, pd.NA))
+    # any/all默认跳过NA，会把无法确定的结果误判为有效真/假。
+    combined = hits[0]
+    for hit in hits[1:]:
+        combined = (combined | hit) if operator == "or" else (combined & hit)
+    return combined
 
 
 def _dedupe_rules_by_factor(rules: list[FactorRule]) -> list[FactorRule]:
@@ -462,12 +466,18 @@ def build_configurable_bt_dataframe(
     for r in load_rules:
         if r.column not in df.columns:
             df[r.column] = np.nan
-        df[r.column] = pd.to_numeric(df[r.column], errors="coerce")
+        df[r.column] = pd.to_numeric(df[r.column], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
+
+    # 同一因子只读取一次，但买入、卖出和辅助条件各自需要自己的列名。
+    # 不补齐别名会把已有的有效输入误判为缺失（例如MAC总同时用于买卖）。
+    loaded_columns = {r.factor: r.column for r in load_rules}
+    for r in buy_u + sell_u:
+        source_column = loaded_columns[r.factor]
+        if r.column != source_column:
+            df[r.column] = df[source_column]
 
     buy_hit = _combine_rule_columns(df, buy_u, buy_operator)
     sell_hit = _combine_rule_columns(df, sell_u, sell_operator)
-    df["buy_signal"] = buy_hit.astype(float).to_numpy()
-    df["sell_signal"] = sell_hit.astype(float).to_numpy()
-    for r in load_rules:
-        df[r.column] = df[r.column].fillna(0.0)
+    df["buy_signal"] = buy_hit.to_numpy(dtype=float, na_value=np.nan)
+    df["sell_signal"] = sell_hit.to_numpy(dtype=float, na_value=np.nan)
     return df

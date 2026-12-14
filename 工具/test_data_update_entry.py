@@ -15,12 +15,14 @@ import pytest
 
 
 @pytest.fixture
-def entry():
+def entry(monkeypatch):
     name = "data_update_entry_test"
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("全量数据更新_合并入口.py"))
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
+    # 入口测试不读取真实证券清单；清单文件/来源边界在独立测试中覆盖。
+    monkeypatch.setattr(module, "_check_security_master", lambda *a: (True, "fixture catalog"))
     yield module
     sys.modules.pop(name, None)
 
@@ -95,7 +97,7 @@ def test_incomplete_output_returns_nonzero(entry, tmp_path, monkeypatch, mode):
     with pytest.raises(SystemExit) as exc:
         entry.main()
     assert exc.value.code == 2
-    assert len(calls) == (0 if mode == "--check-only" else 1)
+    assert len(calls) == (0 if mode == "--check-only" else 2)
 
 
 def test_missing_stock_baseline_is_not_success(entry, tmp_path, monkeypatch):
@@ -107,6 +109,20 @@ def test_missing_stock_baseline_is_not_success(entry, tmp_path, monkeypatch):
         selected_stages=[entry.STAGES[1]], stage_results={"index_daily": 0}, stage_args={}, dry_run=False)
 
 
+def test_old_daily_command_automatically_starts_with_catalog(entry):
+    args = types.SimpleNamespace(only=['stock_daily,index_daily,etf_daily'], skip=[])
+    assert [s.key for s in entry._selected_stages(args)] == ['security_master', 'stock_daily', 'index_daily', 'etf_daily']
+    args.only = ['security_master']
+    assert [s.key for s in entry._selected_stages(args)] == ['security_master']
+
+
+def test_catalog_only_check_never_reads_price_data(entry, monkeypatch):
+    monkeypatch.setattr(entry, '_scan_output_latest_date', lambda *a: pytest.fail('不能读取行情'))
+    stage = next(s for s in entry.STAGES if s.key == 'security_master')
+    assert entry.print_data_update_summary(selected_stages=[stage], stage_results={'security_master': 0},
+        stage_args={}, dry_run=False)
+
+
 def test_continue_on_error_preserves_failure_exit(entry, monkeypatch):
     calls = []
     monkeypatch.setattr(entry, "run_stage", lambda stage, **kw: calls.append(stage.key) or 1)
@@ -115,7 +131,7 @@ def test_continue_on_error_preserves_failure_exit(entry, monkeypatch):
     with pytest.raises(SystemExit) as exc:
         entry.main()
     assert exc.value.code == 1
-    assert calls == ["stock_daily", "index_daily"]
+    assert calls == ["security_master", "stock_daily", "index_daily"]
 
 
 @pytest.mark.parametrize("mode", ["--dry-run", "--check-only"])
@@ -143,7 +159,7 @@ def test_report_preserves_execution_and_validation_failure(entry, tmp_path, monk
     report = json.loads(files[0].read_text(encoding="utf-8"))
     assert report["status"] == "validation_failed"
     assert report["stages"][0]["status"] == "succeeded"
-    assert report["checks"][0]["passed"] is False
+    assert next(row for row in report["checks"] if row["stage"] == "stock_daily")["passed"] is False
     assert report["target_date"] == "2026-09-08"
     assert report["finished_at"]
     assert (tmp_path / "reports" / "latest.json").read_bytes() == files[0].read_bytes()
@@ -179,7 +195,7 @@ def test_launch_error_continues_and_does_not_store_exception_body(entry, tmp_pat
     with pytest.raises(SystemExit) as exc:
         entry.main()
     assert exc.value.code == 1
-    assert calls == ["stock_daily", "index_daily"]
+    assert calls == ["security_master", "stock_daily", "index_daily"]
     raw = (tmp_path / "latest.json").read_text(encoding="utf-8")
     assert "secret_test_marker" not in raw
     assert json.loads(raw)["stages"][0]["failure_type"] == "launch_error"

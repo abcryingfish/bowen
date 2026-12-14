@@ -21,7 +21,7 @@ SIGNAL_LABELS: dict[str, str] = {
     "hong_small_bottom": "洪小底",
     "hong_mini_bottom": "洪迷你底",
     "hong_ultra_mini_bottom": "洪超迷你底",
-    "total_buy_signal": "总买入信号",
+    "total_buy_signal": "次买入信号",
     "tdx_five_day_level6_no_concentration": "五日内六级（去掉集中总）",
     "sell_factor_1_5_120": "弱卖因子（1.5-120）",
 }

@@ -46,7 +46,7 @@ def _align(df: pd.DataFrame, index: pd.Index, columns: pd.Index) -> pd.DataFrame
 
 
 def _to_signal(df: pd.DataFrame) -> pd.DataFrame:
-    return df.fillna(0.0).astype(float)
+    return df.astype(float)
 
 
 def build_tdx_bottom_alert_bundle(
@@ -57,6 +57,9 @@ def build_tdx_bottom_alert_bundle(
     V: pd.DataFrame | None = None,
     valid_bar: pd.DataFrame | None = None,
     precomputed_factors: dict[str, pd.DataFrame] | None = None,
+    *,
+    state_initial: dict[str, dict[str, dict]] | None = None,
+    state_final: dict[str, dict[str, dict]] | None = None,
 ) -> dict[str, Any]:
     """合成通达信强底 / 超强底 / 五日内六级。"""
     if _IMPORT_ERR is not None:
@@ -106,6 +109,13 @@ def build_tdx_bottom_alert_bundle(
     signal_r = r_condition > 0.0
 
     bar_count = C.notna().cumsum().astype(float)
+    state_initial = state_initial or {}
+    for code in columns:
+        counts = {int(values[code]["bar_count"]) for values in state_initial.values() if code in values}
+        if len(counts) > 1 or any(value < 0 for value in counts):
+            raise ValueError(f"强底独立缓存K线计数不一致: {code}")
+        if counts:
+            bar_count[code] += next(iter(counts))
     enough_bars = bar_count >= float(MIN_BARSCOUNT)
 
     count_eabi = (
@@ -160,6 +170,60 @@ def build_tdx_bottom_alert_bundle(
         "五日内六级": "tdx_five_day_level6",
         "五日内六级（去掉集中总）": "tdx_five_day_level6_no_concentration",
     }
+    values = [mac_total, kline_bottom, concentration_total, chip_peak_score, ma_class, r_condition]
+    tri = [(value > 0).astype(float).where(value.notna()) for value in values]
+    def tri_and(parts):
+        yes = parts[0].eq(1)
+        no = parts[0].eq(0)
+        for part in parts[1:]:
+            yes &= part.eq(1)
+            no |= part.eq(0)
+        return yes.astype(float).where(yes | no)
+    def last_five(part, factor_id):
+        if part.empty:
+            return part.astype(float).copy()
+        prior = pd.DataFrame(np.nan, index=range(FIVE_DAY_WINDOW - 1), columns=columns)
+        prior_present = pd.DataFrame(False, index=prior.index, columns=columns)
+        for code, payload in state_initial.get(factor_id, {}).items():
+            if code not in columns:
+                continue
+            values = payload.get("prior", [])
+            if len(values) > FIVE_DAY_WINDOW - 1 or any(value not in (None, 0., 1.) for value in values):
+                raise ValueError(f"强底独立缓存窗口损坏: {factor_id}/{code}")
+            if values:
+                prior.loc[range(len(prior)-len(values), len(prior)), code] = [np.nan if v is None else v for v in values]
+                prior_present.loc[range(len(prior)-len(values), len(prior)), code] = True
+        combined = pd.concat([prior, part.reset_index(drop=True)], ignore_index=True)
+        # 不存在的前导行不视为未知；真实存在但未知的历史值继续传播。
+        present = pd.concat([prior_present, pd.DataFrame(True, index=range(len(part)), columns=columns)], ignore_index=True)
+        recent_hit = combined.rolling(FIVE_DAY_WINDOW, min_periods=1).max().eq(1)
+        unknown = (combined.isna() & present).rolling(FIVE_DAY_WINDOW, min_periods=1).max().eq(1)
+        result = recent_hit.astype(float).where(recent_hit | ~unknown).iloc[-len(part):].copy()
+        result.index = part.index
+        if state_final is not None:
+            state_final[factor_id] = {code: {"bar_count": int(bar_count[code].iloc[-1]),
+                "prior": [None if pd.isna(v) else float(v)
+                          for v in combined.loc[present[code], code].iloc[-(FIVE_DAY_WINDOW-1):]]}
+                for code in columns}
+        return result
+    e, k, a, b, i, r = tri
+    for name, part in zip(("e", "k", "a", "b", "i", "r"), tri):
+        factor_dfs["tdx_signal_" + name] = part
+    required = [e, a, b, i]
+    lower = sum(part.eq(1).astype(int) for part in required)
+    upper = lower + sum(part.isna().astype(int) for part in required)
+    threshold = lower.ge(3).astype(float).where(lower.ge(3) | upper.lt(3))
+    factor_dfs["tdx_strong_bottom"] = tri_and([threshold, k, r]).where(enough_bars)
+    # 未达到250根时当日不具备观察资格，但不可能产生强底命中。
+    # 延续窗口里的历史命中状态必须为0，不能把前四日的资格缺失传给首个合格日。
+    super_value = tri_and(tri).where(enough_bars, 0.0)
+    no_concentration = tri_and([e, k, b, i, r]).where(enough_bars, 0.0)
+    factor_dfs["tdx_super_strong_bottom"] = super_value.where(enough_bars)
+    factor_dfs["tdx_five_day_level6"] = last_five(super_value, "tdx_five_day_level6").where(enough_bars)
+    factor_dfs["tdx_five_day_level6_no_concentration"] = last_five(no_concentration, "tdx_five_day_level6_no_concentration").where(enough_bars)
+    if state_final is not None and len(C):
+        for factor_id in ("tdx_bar_count", "tdx_strong_bottom", "tdx_super_strong_bottom"):
+            state_final[factor_id] = {code: {"bar_count": int(bar_count[code].iloc[-1])} for code in columns}
     return {"factor_dfs": factor_dfs, "factor_name_map": factor_name_map}
 
 

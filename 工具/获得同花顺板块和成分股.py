@@ -2,8 +2,8 @@
 # -*- coding: utf-8 -*-
 """提取同花顺板块及成分股，并更新板块日线和板块研究快照。
 
-板块研究直接使用本次从同花顺本地文件解析出的内存数据；CSV 仅作为最新
-导出结果，每次运行覆盖，不作为研究和成分快照的数据源。
+板块研究直接使用本次从同花顺本地文件解析出的内存数据。每天归档一份
+板块和成分股 CSV，同时更新供现有工具读取的最新导出。
 """
 from __future__ import annotations
 
@@ -20,8 +20,18 @@ import urllib.request
 import uuid
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import date, datetime, time as dt_time, timedelta
+from datetime import date, datetime, time as dt_time, timedelta, timezone
+from io import TextIOWrapper
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from zipfile import ZIP_DEFLATED, ZipFile
+
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
 
 import duckdb
 import numpy as np
@@ -281,6 +291,8 @@ def extract_ths_sector_data(
     secondary_export: str | Path = SECONDARY_EXPORT,
     history_workers: int = 10,
 ) -> dict[str, object]:
+    snapshot_now = datetime.now(timezone(timedelta(hours=8)))
+    snapshot_time = snapshot_now.isoformat(timespec="seconds")
     root = Path(ths_root)
     stockname_file = root / "stockname" / "stockname_48_0.txt"
     code_to_name, name_to_codes = load_index_names(stockname_file)
@@ -313,8 +325,6 @@ def extract_ths_sector_data(
             if number % 50 == 0 or number == len(futures):
                 print(f"历史覆盖进度：{number}/{len(futures)}", flush=True)
 
-    snapshot_now = datetime.now().astimezone()
-    snapshot_time = snapshot_now.isoformat(timespec="seconds")
     level_rows: dict[str, list[dict[str, object]]] = defaultdict(list)
     constituent_rows: list[dict[str, object]] = []
     for level, codes in levels.items():
@@ -390,10 +400,16 @@ def extract_ths_sector_data(
         "constituent_rows": constituent_rows,
         "level1_indices": level1_indices,
         "snapshot_date": snapshot_now.date().isoformat(),
+        "snapshot_time": snapshot_time,
     }
 
 
-def write_sector_exports(result: dict[str, object], output_dir: str | Path = EXPORT_DIR) -> None:
+def write_sector_exports(
+    result: dict[str, object],
+    output_dir: str | Path = EXPORT_DIR,
+    *,
+    archive_root: Path | None = None,
+) -> None:
     level_fields = [
         "软件级别", "指数代码", "板块名称", "指数前缀", "成分股数量", "成分块ID", "成分映射状态", "成分来源",
         "history_start_date", "history_end_date", "history_trading_days", "history_years",
@@ -405,9 +421,35 @@ def write_sector_exports(result: dict[str, object], output_dir: str | Path = EXP
     ]
     root = Path(output_dir)
     level_rows = result["level_rows"]
-    for level, filename in LEVEL_FILES.items():
-        _atomic_write_csv(root / filename, level_rows[level], level_fields)
-    _atomic_write_csv(root / CONSTITUENT_FILE, result["constituent_rows"], constituent_fields)
+    files = {
+        filename: (level_rows[level], level_fields)
+        for level, filename in LEVEL_FILES.items()
+    }
+    files[CONSTITUENT_FILE] = (result["constituent_rows"], constituent_fields)
+    if archive_root is not None:
+        observed_at = datetime.fromisoformat(result["snapshot_time"])
+        day_dir = archive_root / f"date={observed_at:%Y-%m-%d}"
+        archive_path = day_dir / "ths.zip"
+        if not archive_path.is_file():
+            archive_root.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=archive_root, prefix=".pending-") as pending:
+                pending_dir = Path(pending)
+                with ZipFile(pending_dir / archive_path.name, mode="x", compression=ZIP_DEFLATED) as archive:
+                    for filename, (rows, fields) in files.items():
+                        with TextIOWrapper(archive.open(filename, "w"), encoding="utf-8-sig", newline="") as handle:
+                            writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+                            writer.writeheader()
+                            writer.writerows(rows)
+                try:
+                    pending_dir.rename(day_dir)
+                except OSError:
+                    # 并行的同日运行可能已经发布完整快照。
+                    if not archive_path.is_file():
+                        raise
+        print(f"同花顺行业和板块备份：{archive_path}")
+
+    for filename, (rows, fields) in files.items():
+        _atomic_write_csv(root / filename, rows, fields)
     for level, rows in level_rows.items():
         success = sum(row["history_fetch_status"] == "成功" for row in rows)
         mapped = sum(bool(row["成分股数量"]) for row in rows)
@@ -595,8 +637,8 @@ def resolve_completed_end_date(now: datetime | None = None) -> date:
 def resolve_fetch_start(latest_time: datetime | date | None, default_start: str | date) -> date:
     if latest_time is not None:
         if isinstance(latest_time, datetime):
-            return latest_time.date()
-        return latest_time
+            return latest_time.date() + timedelta(days=1)
+        return latest_time + timedelta(days=1)
     if isinstance(default_start, date):
         return default_start
     return datetime.strptime(str(default_start), "%Y-%m-%d").date()
@@ -657,11 +699,19 @@ def _normalize_daily_frame(frame: pl.DataFrame) -> pl.DataFrame:
 
 def _merge_month_partition(month_dir: Path, part_path: Path) -> Path:
     merged_path = month_dir / "merged.parquet"
-    frames = []
+    new = _normalize_daily_frame(pl.read_parquet(part_path))
     if merged_path.is_file() and merged_path.stat().st_size >= 12:
-        frames.append(pl.read_parquet(merged_path))
-    frames.append(pl.read_parquet(part_path))
-    merged = _normalize_daily_frame(pl.concat(frames, how="diagonal_relaxed", rechunk=True))
+        old = pl.read_parquet(merged_path)
+        limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+        new = new.join(limits, on="htsc_code", how="left").filter(
+            pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+        ).drop("_stored_until")
+        if new.is_empty():
+            part_path.unlink(missing_ok=True)
+            return merged_path
+        new = pl.concat([old, new], how="diagonal_relaxed", rechunk=True)
+    # 已落盘历史不再次修正OHLC，仅规范本轮新行。
+    merged = new.sort(["time", "htsc_code"])
     temp_path = month_dir / f"merged.parquet.{os.getpid()}.{uuid.uuid4().hex}.tmp"
     merged.write_parquet(temp_path, compression="zstd")
     _atomic_replace_with_retry(temp_path, merged_path)
@@ -689,22 +739,7 @@ def save_partitioned_parquet(frame: pl.DataFrame, base_dir: str | Path) -> list[
 
 
 def scan_latest_downloaded_times(base_dir: str | Path) -> dict[str, datetime]:
-    paths = sorted(Path(base_dir).glob("year=*/month=*/merged.parquet"))
-    if not paths:
-        return {}
-    path_list = "[" + ",".join("'" + str(path).replace("\\", "/").replace("'", "''") + "'" for path in paths) + "]"
-    query = f"""
-    SELECT UPPER(TRIM(CAST(htsc_code AS VARCHAR))) AS htsc_code,
-           MAX(CAST(time AS TIMESTAMP)) AS latest_time
-    FROM read_parquet({path_list}, union_by_name=true)
-    WHERE UPPER(TRIM(CAST(htsc_code AS VARCHAR))) LIKE '%.THS'
-    GROUP BY 1
-    """
-    frame = duckdb.connect(database=":memory:").execute(query).df()
-    return {
-        str(row.htsc_code): row.latest_time.to_pydatetime() if hasattr(row.latest_time, "to_pydatetime") else row.latest_time
-        for row in frame.itertuples(index=False)
-    }
+    return {code: ts for code, ts in latest_times(base_dir, date_only=False).items() if code.endswith(".THS")}
 
 
 def _request_year(security_id: str, year: int, timeout: float, retries: int) -> str | None:
@@ -873,8 +908,17 @@ def load_fundamental_features(members: pd.DataFrame, analysis_date: str) -> pd.D
     if not valuation_paths:
         raise FileNotFoundError(f"未找到财务估值数据：{VALUATION_GLOB}")
     valuation_schema = pl.read_parquet_schema(valuation_paths[-1])
+    for column in ("time", "income_report_date", "income_announce_date"):
+        dtype = valuation_schema.get(column)
+        if isinstance(dtype, pl.Datetime):
+            valuation_schema[column] = pl.Datetime("us", time_zone=dtype.time_zone)
     reports = (
-        pl.scan_parquet(valuation_paths, schema=valuation_schema)
+        # 历史分区可能混用 ns/us；下游只取日历日期，允许 ns 兼容读取为 us。
+        pl.scan_parquet(
+            valuation_paths,
+            schema=valuation_schema,
+            cast_options=pl.ScanCastOptions(datetime_cast="nanosecond-downcast"),
+        )
         .select(
             "htsc_code",
             pl.col("income_report_date").cast(pl.Date, strict=False).alias("report_date"),
@@ -1241,7 +1285,9 @@ def run_pipeline(args: argparse.Namespace) -> None:
         history_workers=args.history_workers,
     )
     if not getattr(args, "dry_run", False):
-        write_sector_exports(extracted, args.output_dir)
+        write_sector_exports(
+            extracted, args.output_dir, archive_root=Path(args.sector_base_dir) / "snapshot_archive"
+        )
 
     run_level1_daily_update(args, extracted["level1_indices"])
     if getattr(args, "dry_run", False):
@@ -1277,7 +1323,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--sector-base-dir", default=str(SECTOR_BASE_DIR), help="板块研究和成分快照根目录")
     parser.add_argument("--audit-path", default=str(AUDIT_PATH), help="板块市场审计数据")
-    parser.add_argument("--analysis-date", default=None, help="成分快照日期；默认采用审计数据最新日期")
+    parser.add_argument("--analysis-date", default=None, help="研究分析日期；默认采用审计数据最新日期，成分按实际抓取日期存档")
     parser.add_argument("--default-start", default=DEFAULT_START_DATE, help="无本地日线时的起点 YYYY-MM-DD")
     parser.add_argument("--end", default="", help="板块日线截止日 YYYY-MM-DD；默认按15:30边界")
     parser.add_argument("--codes", nargs="*", default=None, help="可选六位同花顺一级指数代码，用于补跑/验证")
@@ -1300,3 +1346,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

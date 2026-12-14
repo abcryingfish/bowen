@@ -10,7 +10,8 @@ r"""日频换手率生成。
 D:\database\qmt_turnover_data\year=YYYY\month=MM\merged.parquet
 
 换手率口径：turnover_rate = volume / circulating_capital * 100。
-Capital 按 max(report_date, announce_date) <= 交易日 的最近一条匹配。
+Capital 仅使用 max(report_date, announce_date) <= 交易日 的已知记录；
+晚披露的旧时点不能覆盖已知的新时点，同一时点后续更正仍从可得日起使用。
 """
 from __future__ import annotations
 
@@ -19,6 +20,13 @@ import os
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+try:
+    from 证券增量索引 import latest_times, refresh_used_indexes
+except ModuleNotFoundError as exc:
+    if exc.name != "证券增量索引":
+        raise
+    from 工具.证券增量索引 import latest_times, refresh_used_indexes
 
 import duckdb
 import pandas as pd
@@ -31,8 +39,9 @@ MERGED_FILE_NAME = "merged.parquet"
 MIN_PARQUET_BYTES = 12
 PARQUET_WRITE_RETRIES = 5
 PARQUET_WRITE_RETRY_SLEEP_SEC = 0.5
-DEFAULT_LOOKBACK_DAYS = 5
 DEFAULT_START_DATE = "2010-01-01"
+# 2026-11-26用户确认：后续新日期原样采用源端股本大小冲突，旧值/NULL不回写。
+FREE_FLOAT_SOURCE_CONFLICT_START_DATE = "2026-11-27"
 
 
 def _timestamp_token() -> str:
@@ -72,13 +81,12 @@ def scan_latest_turnover_time(base_dir: str) -> datetime | None:
 
 
 def resolve_default_start_date(base_dir: str, end_date: datetime) -> str:
-    latest_time = scan_latest_turnover_time(base_dir)
-    if latest_time is None:
-        return DEFAULT_START_DATE
-    start_time = latest_time - timedelta(days=DEFAULT_LOOKBACK_DAYS)
-    if start_time > end_date:
-        start_time = end_date
-    return start_time.strftime("%Y-%m-%d")
+    # 查询会在SQL中按逐证券末次日期过滤；不能用全表最大日期跳过落后证券。
+    return DEFAULT_START_DATE
+
+
+def scan_latest_turnover_times(base_dir: str) -> dict[str, datetime]:
+    return latest_times(base_dir, date_only=False)
 
 
 def normalize_code(code: str) -> str:
@@ -92,7 +100,7 @@ def parse_codes(codes: str | None) -> list[str]:
 
 
 def calculate_turnover_frame(daily: pd.DataFrame, capital: pd.DataFrame) -> pd.DataFrame:
-    """用日 K 和 Capital 计算换手率及市值，并清洗无效自由流通股本。"""
+    """计算换手率及市值；新日期的自由流通股本大小冲突按源值计算并告警。"""
     if daily is None or daily.empty or capital is None or capital.empty:
         return pd.DataFrame()
 
@@ -120,6 +128,8 @@ def calculate_turnover_frame(daily: pd.DataFrame, capital: pd.DataFrame) -> pd.D
         if column not in capital_df.columns:
             capital_df[column] = pd.NA
         capital_df[column] = pd.to_numeric(capital_df[column], errors="coerce")
+    # 保存当时可得的原始字段；旧日期仍沿用原清洗/续用逻辑。
+    capital_df["_source_freeFloatCapital"] = capital_df["freeFloatCapital"]
     capital_df["freeFloatCapital"] = capital_df["freeFloatCapital"].where(
         capital_df["freeFloatCapital"].gt(0)
         & capital_df["freeFloatCapital"].le(capital_df["circulating_capital"])
@@ -140,14 +150,18 @@ def calculate_turnover_frame(daily: pd.DataFrame, capital: pd.DataFrame) -> pd.D
             [
                 "htsc_code",
                 "capital_effective_date",
-                "announce_date",
                 "report_date",
+                "announce_date",
             ],
             na_position="first",
         )
         .drop_duplicates(["htsc_code", "capital_effective_date"], keep="last")
         .reset_index(drop=True)
     )
+    # 先按可得/生效日期推进，再保留截至该事件已知的最新股本时点。
+    # 例如7月1日状态不能被8月才披露的6月30日旧状态覆盖；同报告期更正保留。
+    latest_report = capital_df.groupby("htsc_code", sort=False)["report_date"].cummax()
+    capital_df = capital_df.loc[capital_df["report_date"].eq(latest_report)].copy()
 
     frames: list[pd.DataFrame] = []
     capital_groups = dict(tuple(capital_df.groupby("htsc_code", sort=False)))
@@ -165,6 +179,7 @@ def calculate_turnover_frame(daily: pd.DataFrame, capital: pd.DataFrame) -> pd.D
                     "total_capital",
                     "circulating_capital",
                     "freeFloatCapital",
+                    "_source_freeFloatCapital",
                 ]
             ].sort_values("capital_effective_date"),
             left_on="time",
@@ -184,6 +199,26 @@ def calculate_turnover_frame(daily: pd.DataFrame, capital: pd.DataFrame) -> pd.D
         out["freeFloatCapital"].gt(0)
         & out["freeFloatCapital"].le(out["circulating_capital"])
     )
+    source_free = out["_source_freeFloatCapital"]
+    use_conflicting_source = (
+        out["time"].ge(pd.Timestamp(FREE_FLOAT_SOURCE_CONFLICT_START_DATE))
+        & source_free.gt(0)
+        & source_free.lt(float("inf"))
+        & out["circulating_capital"].gt(0)
+        & out["circulating_capital"].lt(float("inf"))
+        & source_free.gt(out["circulating_capital"])
+    ).fillna(False)
+    out.loc[use_conflicting_source, "freeFloatCapital"] = source_free.loc[use_conflicting_source]
+    for code, day, source_day, free_float, circulating in out.loc[
+        use_conflicting_source,
+        ["htsc_code", "time", "capital_effective_date", "_source_freeFloatCapital", "circulating_capital"],
+    ].itertuples(index=False, name=None):
+        print(
+            "[WARN] free_float_capital_exceeds_circulating "
+            f"htsc_code={code} time={day.date()} source_date={source_day.date()} "
+            f"freeFloatCapital={free_float:.15g} circulating_capital={circulating:.15g} "
+            "policy=use_latest_source_future_only"
+        )
     out["turnover_rate"] = out["volume"] / out["circulating_capital"] * 100.0
     out["capital_report_date"] = out["report_date"]
     out["capital_announce_date"] = out["announce_date"]
@@ -305,6 +340,19 @@ def save_partitioned_parquet(df: pl.DataFrame, base_dir: str) -> set[tuple[int, 
     return touched
 
 
+def append_daily_rows(old: pl.DataFrame, new: pl.DataFrame) -> pl.DataFrame:
+    """保留旧值和旧NULL，仅接纳各证券已存末次时刻之后的行。"""
+    if old.is_empty():
+        return new
+    if new.is_empty():
+        return old
+    limits = old.group_by("htsc_code").agg(pl.col("time").max().alias("_stored_until"))
+    new = new.join(limits, on="htsc_code", how="left").filter(
+        pl.col("_stored_until").is_null() | (pl.col("time") > pl.col("_stored_until"))
+    ).drop("_stored_until")
+    return pl.concat([old, new], how="diagonal_relaxed")
+
+
 def rebuild_merged_parquets(
     base_dir: str,
     touched_partitions: set[tuple[int, int]],
@@ -323,7 +371,13 @@ def rebuild_merged_parquets(
         if not input_files:
             continue
 
-        merged_df = pl.concat([pl.scan_parquet(str(path)) for path in input_files], how="diagonal_relaxed").collect(engine="streaming")
+        if replace_existing:
+            merged_df = pl.concat([pl.scan_parquet(str(path)) for path in input_files], how="diagonal_relaxed").collect(engine="streaming")
+        else:
+            old = pl.read_parquet(str(merged_path)) if merged_path.is_file() else pl.DataFrame()
+            new_paths = [path for path in input_files if path != merged_path]
+            new = pl.concat([pl.read_parquet(str(path)) for path in new_paths], how="diagonal_relaxed") if new_paths else pl.DataFrame()
+            merged_df = append_daily_rows(old, new)
         if replace_existing:
             if "capital_effective_date" not in merged_df.columns:
                 raise ValueError(
@@ -350,6 +404,7 @@ def load_source_frames(
     start: str,
     end: str,
     codes: list[str],
+    *, latest_map: dict[str, datetime] | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     daily_pattern = _parquet_pattern(daily_base_dir)
     capital_pattern = _capital_pattern(capital_base_dir)
@@ -360,6 +415,11 @@ def load_source_frames(
 
     con = duckdb.connect()
     try:
+        latest_filter = ""
+        if latest_map:
+            con.register("stored_limits", pd.DataFrame({
+                "code": list(latest_map), "last_time": pd.to_datetime(list(latest_map.values()))}))
+            latest_filter = "AND NOT EXISTS (SELECT 1 FROM stored_limits s WHERE s.code=UPPER(TRIM(htsc_code)) AND time<=s.last_time)"
         if codes:
             con.register("code_list", pd.DataFrame({"code": codes}))
         daily = con.execute(
@@ -377,6 +437,7 @@ def load_source_frames(
             WHERE CAST(time AS DATE) >= CAST(? AS DATE)
               AND CAST(time AS DATE) <= CAST(? AS DATE)
               {codes_filter}
+              {latest_filter}
             """,
             params,
         ).df()
@@ -407,7 +468,7 @@ def main() -> None:
     parser.add_argument("--base-dir", default=BASE_DIR, help="QMT 换手率输出目录")
     parser.add_argument("--daily-base-dir", default=DAILY_BASE_DIR, help="QMT 日 K 数据目录")
     parser.add_argument("--capital-base-dir", default=CAPITAL_BASE_DIR, help="QMT 公司数据根目录")
-    parser.add_argument("--start", default="", help="开始日期 YYYY-MM-DD，默认从本地最新换手率回溯 5 天")
+    parser.add_argument("--start", default="", help="查询下界 YYYY-MM-DD；默认按每只股票末次已存日期之后续算")
     parser.add_argument("--end", default=datetime.now().strftime("%Y-%m-%d"), help="结束日期 YYYY-MM-DD")
     parser.add_argument("--codes", default="", help="逗号分隔股票代码；空表示全量")
     parser.add_argument(
@@ -421,7 +482,9 @@ def main() -> None:
     end_date = datetime.strptime(args.end, "%Y-%m-%d")
     start = args.start or resolve_default_start_date(args.base_dir, end_date)
     print(f"QMT 换手率计算: {start} ~ {args.end} | codes={len(codes) or 'ALL'}")
-    daily, capital = load_source_frames(args.daily_base_dir, args.capital_base_dir, start, args.end, codes)
+    latest_map = {} if args.replace_existing_partitions else scan_latest_turnover_times(args.base_dir)
+    daily, capital = load_source_frames(args.daily_base_dir, args.capital_base_dir, start, args.end, codes,
+                                        latest_map=latest_map)
     print(f"日 K 行数: {len(daily)} | Capital 行数: {len(capital)}")
     result = calculate_turnover_frame(daily, capital)
     if result.empty:
@@ -438,3 +501,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    refresh_used_indexes()

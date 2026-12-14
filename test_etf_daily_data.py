@@ -50,6 +50,39 @@ def test_etf_universe_rows_deduplicate_codes_and_keep_sector_memberships():
     ]
 
 
+def test_etf_classification_keeps_first_backup_each_day(tmp_path):
+    etf = load_etf_module()
+    captures = (
+        ("510050.SH", "2026-12-07 20:21:30"),
+        ("159915.SZ", "2026-12-07 21:15:00"),
+        ("159915.SZ", "2026-12-08 20:21:30"),
+    )
+    for code, snapshot_time in captures:
+        rows = etf.build_etf_universe_rows(
+            {"ETF行业指数": [code]},
+            detail_by_code={code: {"name": "测试分类", "exchange": code[-2:]}},
+        )
+        rows = {
+            name: frame.with_columns(pl.lit(snapshot_time).alias("snapshot_time"))
+            for name, frame in rows.items()
+        }
+        etf.save_etf_universe(rows, str(tmp_path))
+
+    archive_root = tmp_path / "snapshot_archive"
+    assert sorted(path.name for path in archive_root.iterdir()) == ["date=2026-12-07", "date=2026-12-08"]
+    for day, code in (("2026-12-07", "510050.SH"), ("2026-12-08", "159915.SZ")):
+        day_dir = archive_root / f"date={day}"
+        assert {path.name for path in day_dir.iterdir()} == {
+            etf.ETF_UNIVERSE_FILE_NAME, etf.ETF_SECTOR_MEMBERS_FILE_NAME
+        }
+        universe = pl.read_parquet(day_dir / etf.ETF_UNIVERSE_FILE_NAME)
+        members = pl.read_parquet(day_dir / etf.ETF_SECTOR_MEMBERS_FILE_NAME)
+        assert universe["htsc_code"].to_list() == members["htsc_code"].to_list() == [code]
+        assert members["sector_name"].to_list() == ["ETF行业指数"]
+    latest = pl.read_parquet(tmp_path / etf.ETF_SECTOR_MEMBERS_FILE_NAME)
+    assert latest["htsc_code"].to_list() == ["159915.SZ"]
+
+
 def test_global_incremental_start_uses_max_time_across_all_etfs(tmp_path):
     etf = load_etf_module()
     part_dir = tmp_path / "year=2026" / "month=07"

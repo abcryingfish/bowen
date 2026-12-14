@@ -42,7 +42,7 @@ _OHLC_NAMES = ("open", "high", "low", "close")
 _ZXW_ADJ_VIEW_BT = "_zxw_stock_adj_segments_bt"
 
 FACTOR_COLUMN_MAP = {
-    "总买入信号": "total_buy_signal",
+    "次买入信号": "total_buy_signal",
     "总买入信号改": "total_buy_signal_adjusted",
     "总卖出信号+逃顶总分+J值超买因子": "sell_combo_signal",
     "RSI死叉+RSI超买": "rsi_sell_combo",
@@ -162,6 +162,8 @@ def _existing_factor_partition_paths(
     end_dt: pd.Timestamp,
 ) -> list[str]:
     factor_dir = _sanitize_factor_dir_name(factor_name)
+    if factor_dir in {"次买入信号", "总买入信号"} and (base_path / "factor=total_buy_signal").is_dir():
+        factor_dir = "total_buy_signal"
     paths: list[str] = []
     for year, month in _iter_year_month(start_dt, end_dt):
         month_dir = base_path / f"factor={factor_dir}" / f"year={year}" / f"month={month:02d}"
@@ -664,9 +666,9 @@ def build_bt_dataframe(
     bt_df = price_df.merge(signal_factor_df, on=["time", "htsc_code"], how="left")
     for factor_col in FACTOR_COLUMN_MAP.values():
         if factor_col not in bt_df.columns:
-            bt_df[factor_col] = 0.0
+            bt_df[factor_col] = np.nan
         else:
-            bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").fillna(0.0)
+            bt_df[factor_col] = pd.to_numeric(bt_df[factor_col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype(float)
 
     if enable_future_halving_mask:
         ext_mask = compute_future_halving_no_buy_mask(price_df)
@@ -687,7 +689,7 @@ def build_bt_dataframe(
 class ZxwRuleBacktestStrategy(bt.Strategy):
     """
     ZXW 组合规则：首日等权满仓；止损/次卖清仓；分档止盈与回撤加仓；总仓位<80%（默认用**上一交易日收盘**
-    后的仓位占比，见 notify_cashvalue）时次买；强买（总买入）5%；未来腰斩禁买 block_halving_future_buy。
+    后的仓位占比，见 notify_cashvalue）时次买；强买（次买入信号）5%；未来腰斩禁买 block_halving_future_buy。
 
     profit_tier_mode：
       - "legacy"（默认）：盈利>100% 卖约 75%；>50% 卖约 50%；回撤绑定两档。
@@ -738,7 +740,7 @@ class ZxwRuleBacktestStrategy(bt.Strategy):
 
     def _line_value(self, data: Any, line_name: str) -> float:
         value = float(getattr(data, line_name)[0])
-        return value if np.isfinite(value) else 0.0
+        return value if np.isfinite(value) else np.nan
 
     def _record_position_snapshot(self, data: Any) -> None:
         dt_str = self._dt_str(data)
@@ -992,7 +994,8 @@ class ZxwRuleBacktestStrategy(bt.Strategy):
             close_px = float(d.close[0])
             if not np.isfinite(close_px) or close_px <= 0:
                 continue
-            if self._line_value(d, "block_halving_future_buy") >= 1.0:
+            block_value = self._line_value(d, "block_halving_future_buy")
+            if not np.isfinite(block_value) or block_value >= 1.0:
                 continue
             pos = self.getposition(d)
             bottom = self._line_value(d, "bottom_fishing_score")
@@ -1011,7 +1014,8 @@ class ZxwRuleBacktestStrategy(bt.Strategy):
             close_px = float(d.close[0])
             if not np.isfinite(close_px) or close_px <= 0:
                 continue
-            if self._line_value(d, "block_halving_future_buy") >= 1.0:
+            block_value = self._line_value(d, "block_halving_future_buy")
+            if not np.isfinite(block_value) or block_value >= 1.0:
                 continue
             pos = self.getposition(d)
             tbs = self._line_value(d, "total_buy_signal")
@@ -1286,7 +1290,7 @@ def run_zxw_backtest(
         "backtest_start": backtest_start,
         "backtest_end": backtest_end,
         "策略说明": "首日等权满仓；止损-15%；次卖(总卖出)+权重<1%清仓；盈利>50%减半/盈利>100%卖约75%（两强卖因子满足其一），二档可不经过一档；回撤加仓；"
-        "日初总仓位<80%时次买(抄底+MAC)至单票5%；强买(总买入)5%；未来腰斩禁买(前视)。",
+        "日初总仓位<80%时次买(抄底+MAC)至单票5%；强买(次买入信号)5%；未来腰斩禁买(前视)。",
         "初始资金": _normalize(INITIAL_CASH),
         "策略最终总资产（扣手续费）": _normalize(final_value),
         "买入持有最终资产": _normalize(benchmark_value),

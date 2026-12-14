@@ -188,11 +188,54 @@ def _cross_down(a: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
     return (a < b) & (prev_a >= prev_b)
 
 
-def build_rsi_factor_bundle(C: pd.DataFrame) -> dict[str, dict[str, pd.DataFrame]]:
+def _continue_wilder_rsi(C, periods, initial_states, final_states):
+    """按新真实 K 线递推，保留六周期各自平均涨跌及初始化序列。"""
+    import copy
+    arrays = {n:np.full(C.shape,np.nan) for n in periods}
+    for ci,code in enumerate(C.columns):
+        state = copy.deepcopy(initial_states.get(code, {}))
+        previous = state.get("previous_close")
+        count = int(state.get("segment_count", 0))
+        deltas = list(state.get("initial_deltas", []))
+        averages = {int(n): item for n,item in state.get("averages", {}).items()}
+        for ri,value in enumerate(C[code].to_numpy(float)):
+            if not np.isfinite(value):
+                previous, count, deltas, averages = None, 0, [], {}
+                continue
+            count += 1
+            if previous is not None:
+                delta = float(value - previous)
+                if count <= max(periods) + 1:
+                    deltas.append(delta)
+                gain, loss = max(delta,0.0), max(-delta,0.0)
+                for n in periods:
+                    if count == n + 1:
+                        arr = np.asarray(deltas[:n],dtype=float)
+                        averages[n] = [float(np.where(arr>0,arr,0.0).mean()),
+                                       float(np.where(arr<0,-arr,0.0).mean())]
+                    elif count > n + 1:
+                        avg_gain,avg_loss = averages[n]
+                        averages[n] = [((n-1)*avg_gain+gain)/n,((n-1)*avg_loss+loss)/n]
+                    if n in averages:
+                        arrays[n][ri,ci] = _calc_rsi_value(*averages[n])
+            previous = float(value)
+        if len(C):
+            final_states[code] = dict(previous_close=previous,segment_count=count,
+                initial_deltas=deltas if count <= max(periods) else [],
+                averages={str(n):item for n,item in averages.items()},
+                last_rsi={str(n):(float(arrays[n][-1,ci])
+                    if np.isfinite(arrays[n][-1,ci]) else None) for n in periods})
+    return {n:pd.DataFrame(array,index=C.index,columns=C.columns) for n,array in arrays.items()}
+
+
+def build_rsi_factor_bundle(C: pd.DataFrame, *, initial_states=None, final_states=None) -> dict[str, dict[str, pd.DataFrame]]:
     index, columns = C.index, C.columns
     C = _to_frame(C, index=index, columns=columns).astype(float)
 
-    rsi_map = _wilder_rsi_multi(C, [6, 12, 24, 48, 96, 120])
+    incremental = initial_states is not None or final_states is not None
+    periods = [6,12,24,48,96,120]
+    rsi_map = (_continue_wilder_rsi(C,periods,initial_states or {},
+        final_states if final_states is not None else {}) if incremental else _wilder_rsi_multi(C,periods))
     rsi_6 = rsi_map[6]
     rsi_12 = rsi_map[12]
     rsi_24 = rsi_map[24]
@@ -204,6 +247,15 @@ def build_rsi_factor_bundle(C: pd.DataFrame) -> dict[str, dict[str, pd.DataFrame
     rsi_6_overbought = rsi_6 > 70
     rsi_6_cross_up_rsi_12 = _cross_up(rsi_6, rsi_12)
     rsi_6_cross_down_rsi_12 = _cross_down(rsi_6, rsi_12)
+    if incremental and len(C):
+        for code, state in (initial_states or {}).items():
+            if code not in columns:
+                continue
+            prev = state.get("last_rsi", {})
+            a,b = prev.get("6"),prev.get("12")
+            if a is not None and b is not None:
+                rsi_6_cross_up_rsi_12.loc[index[0],code] = (rsi_6.loc[index[0],code] > rsi_12.loc[index[0],code]) and a <= b
+                rsi_6_cross_down_rsi_12.loc[index[0],code] = (rsi_6.loc[index[0],code] < rsi_12.loc[index[0],code]) and a >= b
     rsi_multi_bullish = (rsi_6 > rsi_12) & (rsi_12 > rsi_24)
     rsi_multi_bearish = (rsi_6 < rsi_12) & (rsi_12 < rsi_24)
     rsi_6_extreme_oversold = rsi_6 < 6
@@ -276,8 +328,12 @@ FACTOR_LOOKBACK_DAYS: dict[str, int] = {
 
 
 def get_factor_lookback_config() -> dict[str, Any]:
+    # Wilder RSI 递推具有长期记忆，180 个自然日既不足以预热 RSI120，
+    # 也不能重建短周期的相同种子。尚无耐久 RSI 种子时沿用固定历史起点。
+    windows = dict.fromkeys(FACTOR_LOOKBACK_DAYS, 50000)
     return {
         "bundle_id": BUNDLE_ID,
-        "bundle_lookback_days": max(_DEFAULT_LOOKBACK_DAYS, max(FACTOR_LOOKBACK_DAYS.values(), default=0)),
-        "factor_lookback_days": dict(FACTOR_LOOKBACK_DAYS),
+        "bundle_lookback_days": 50000,
+        "factor_lookback_days": windows,
+        "full_history_factor_keys": sorted(windows),
     }

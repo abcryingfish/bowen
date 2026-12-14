@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 
 <head>
@@ -7,7 +7,146 @@
     <title>量化因子 - 博闻投资 看板</title>
     <link rel="icon" type="image/png" href="../shared/assets/bothwin-logo.png">
     <link rel="stylesheet" href="../shared/chart_board.css?v=factor-filter-modes-20260726">
-    <link rel="stylesheet" href="../shared/edge_float.css?v=20260905-2">
+    <link rel="stylesheet" href="../shared/edge_float.css?v=20261202-site-nav">
+    <style>
+        .export-factor-dialog {
+            box-sizing: border-box;
+            width: min(560px, calc(100% - 32px));
+            max-height: min(720px, calc(100% - 32px));
+            margin: auto;
+            padding: 0;
+            color: #e2e8f0;
+            background: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 12px;
+        }
+
+        .export-factor-dialog::backdrop {
+            background: rgb(2 6 23 / 72%);
+        }
+
+        .export-factor-content {
+            display: flex;
+            flex-direction: column;
+            max-height: min(720px, calc(100dvh - 34px));
+            gap: 12px;
+            padding: 16px;
+            box-sizing: border-box;
+        }
+
+        .export-factor-heading,
+        .export-factor-actions {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+        }
+
+        .export-factor-heading h2 {
+            margin: 0;
+            font-size: 16px;
+        }
+
+        #export-factor-date,
+        #export-factor-status {
+            color: #aebbd0;
+            font-size: 13px;
+        }
+
+        #export-factor-list {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow: auto;
+        }
+
+        #export-factor-list:empty {
+            display: none;
+        }
+
+        #export-factor-list .factor-group-title {
+            white-space: normal;
+            flex: 1;
+        }
+
+        #export-factor-list details {
+            flex-shrink: 0;
+        }
+
+        #export-factor-list summary::before {
+            content: '▸';
+        }
+
+        #export-factor-list details[open] summary::before {
+            content: '▾';
+        }
+
+        #right-panel-body .factor-group-header:has(.factor-group-toggle[aria-expanded="true"]),
+        #export-factor-list details[open] > summary {
+            background: #283e59;
+            border-bottom-color: #5279a2;
+            color: #e5f2ff;
+        }
+
+        #right-panel-body .factor-group-header:has(.factor-group-toggle[aria-expanded="true"]) .factor-group-title,
+        #export-factor-list details[open] > summary .factor-group-title {
+            color: #e5f2ff;
+        }
+
+        .export-factor-choice .factor-snapshot-value {
+            margin-left: auto;
+        }
+
+        .export-factor-choice {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            padding: 6px 8px;
+            cursor: pointer;
+            overflow-wrap: anywhere;
+        }
+
+        .export-factor-choice:hover,
+        .export-factor-choice:focus-within {
+            background: #1e293b;
+        }
+
+        #export-factor-status {
+            min-width: 0;
+            flex: 1;
+            overflow-wrap: anywhere;
+        }
+
+        .export-factor-actions .btn {
+            flex-shrink: 0;
+        }
+    </style>
+    <style media="(display-mode: fullscreen)">
+        body {
+            padding: 0;
+        }
+
+        .workspace {
+            height: 100%;
+            min-height: 0;
+        }
+
+        #main-layout {
+            /* 普通布局的列宽由拖拽逻辑写入行内样式，退出全屏时继续使用。 */
+            grid-template-columns: minmax(0, 1fr) !important;
+        }
+
+        #page-header,
+        #left-panel,
+        #splitter-left,
+        #right-panel,
+        #splitter-right,
+        #splitter-center-v,
+        #center-bottom-panel,
+        #edge-float-cluster,
+        #edge-float-menu {
+            display: none !important;
+        }
+    </style>
     <script defer src="../shared/lightweight-charts.standalone.production.js"></script>
 </head>
 
@@ -21,6 +160,7 @@
             <a class="header-tab" href="../形态面/index.html">形态面</a>
             <a class="header-tab" href="../舆情面/index.html">舆情面</a>
             <a class="header-tab" href="../基本面/index.html">基本面</a>
+            <a class="header-tab" href="../股票池/index.html">股票池</a>
         </nav>
         <div id="page-clock" class="page-clock page-header-clock">Time: --</div>
         <button id="refresh-status" class="refresh-status" type="button" title="点击重试">尚未刷新</button>
@@ -64,13 +204,11 @@
                         </label>
                         <span id="auto-refresh-label" class="field status-ok">自动刷新: 开启（30秒）</span>
                         <button id="btn-add-watch-current" class="field btn" type="button">加入自选股</button>
-                        <details id="export-factor-details" class="export-filter-details">
-                            <summary id="export-factor-summary" class="field export-filter-summary">筛选: 未选择</summary>
-                            <select id="export-factor-select" class="export-factor-select" size="10"></select>
-                        </details>
-                        <button id="btn-export-symbols" class="field btn" type="button">输出标的</button>
-                        <button id="param-traverse-toggle" type="button" class="field btn param-traverse-toggle"
-                            aria-pressed="false" title="参数遍历">参数遍历</button>
+                        <button id="btn-export-symbols" class="field btn" type="button"
+                            aria-haspopup="dialog" aria-controls="export-factor-dialog">输出标的</button>
+                        <button id="sector-curve-toggle" type="button" class="field btn param-traverse-toggle"
+                            aria-pressed="false" aria-describedby="sector-curve-status" title="叠加个股所属的同花顺 881 行业指数">显示板块曲线</button>
+                        <span id="sector-curve-status" role="status" style="color: #ffc857" hidden></span>
                         <div id="signal-type-toggles" class="signal-type-toggles" role="group" aria-label="信号槽位筛选">
                             <button type="button"
                                 class="field btn param-traverse-toggle signal-type-toggle param-traverse-toggle-on"
@@ -124,8 +262,8 @@
                     </div>
                     <div id="signal-chart-container" class="signal-chart-container"></div>
                 </div>
-                <div id="splitter-center-v" class="splitter-h" title="拖拽调整中间下区高度"></div>
-                <div id="center-bottom-panel" class="center-bottom-panel"></div>
+                <div id="splitter-center-v" class="splitter-h" title="拖拽调整中间下区高度" hidden></div>
+                <div id="center-bottom-panel" class="center-bottom-panel" hidden></div>
             </div>
 
             <div id="splitter-right" class="splitter-v" title="拖拽调整右侧宽度"></div>
@@ -154,6 +292,8 @@
                             <button id="factor-clear-btn" class="factor-snapshot-clear-btn" type="button">清空</button>
                         </div>
                     </div>
+                    <div id="factor-snapshot-source" role="status" aria-live="polite"
+                        style="flex-shrink:0; padding:0 2px 6px; color:#94a3b8; font-size:11px; line-height:18px;"></div>
                     <div id="factor-snapshot-list" class="factor-snapshot-list"></div>
                 </div>
                 <div id="right-panel-model-overlay" class="right-panel-model-overlay" aria-hidden="true">
@@ -166,6 +306,23 @@
         </div>
     </div>
 
+    <dialog id="export-factor-dialog" class="export-factor-dialog" aria-labelledby="export-factor-title">
+        <div class="export-factor-content">
+            <header class="export-factor-heading">
+                <h2 id="export-factor-title">选择要输出的信号</h2>
+                <time id="export-factor-date"></time>
+            </header>
+            <input id="export-factor-search" class="factor-snapshot-filter-input" type="search"
+                placeholder="组名 / 因子名..." aria-label="按组名或因子名搜索" autocomplete="off" autofocus>
+            <div id="export-factor-list" class="factor-snapshot-list"></div>
+            <footer class="export-factor-actions">
+                <span id="export-factor-status" role="status"></span>
+                <button id="export-factor-cancel" class="field btn" type="button">取消</button>
+                <button id="export-factor-confirm" class="field btn" type="button" disabled>导出 CSV</button>
+            </footer>
+        </div>
+    </dialog>
+
     <div id="edge-float-cluster" class="edge-float-cluster" data-dock="right">
         <div id="edge-float-hud" class="edge-float-hud" role="note" aria-label="侧边浮标">
             <canvas id="edge-float-mangekyo-canvas" class="edge-float-mangekyo-canvas" width="600" height="600"
@@ -176,12 +333,13 @@
 
     <script>window.PAGE_VIEW = "quant";</script>
     <script defer src="../shared/backtest_run_context.js"></script>
-    <script defer src="../shared/edge_float_nav.js?v=20261026-quant-model"></script>
+    <script defer src="../shared/edge_float_nav.js?v=20261202-site-nav"></script>
     <script defer src="../shared/edge_float_mangekyo_canvas.js"></script>
-    <script defer src="../shared/edge_float_hud.js"></script>
-    <script defer src="../shared/chart_board_core.js?v=20261008-minute-raw-close"></script>
+    <script defer src="../shared/edge_float_hud.js?v=20261202-site-nav"></script>
+    <script defer src="../shared/chart_board_core.js?v=20261208-factor-label"></script>
     <script defer src="../shared/chart_board_backtest.js?v=read-acceleration-progress-20260930"></script>
-    <script defer src="./board_quant.js?v=factor-catalog-ready-20260901"></script>
+    <script defer src="./board_quant.js?v=20261209-snapshot-loading"></script>
+    <script defer src="./sector_curve.js?v=20261208-881"></script>
     <script defer src="../shared/chart_board_boot.js"></script>
 </body>
 

@@ -1315,6 +1315,7 @@ const ADJUST_MODE_PARAM = {
     none: "none",
 };
 let currentCode = PAGE_BOOT.code || "301469.SZ";
+window.getDisplayedStockCode = () => currentCode;
 let currentInterval = "1day";
 let currentAdjustMode = "forward_ratio";
 const PORTFOLIO_MAIN_CURVE_CODE = "000000.YKRS";
@@ -1618,6 +1619,7 @@ async function loadFactorOptions() { }
 async function refreshCenterBottomPanel() { }
 function persistQuantFactorUi() { }
 async function refreshSignalData(_isInitialLoad = false) { }
+async function refreshQuantCalendarDay() { return false; }
 async function refreshSlotBoundSignalData(_isInitialLoad = false) { }
 function renderQuantSignalData() { signalSeries.setData([]); syncSignalChartViewportFromMain(); }
 function restoreQuantFactorUi() { }
@@ -2863,12 +2865,12 @@ function updateCoupledSignalOverlay() {
 }
 
 function buildSignalSeriesData(points) {
-    // 日线下将信号按主图交易日补齐，缺失补 0，避免副图时间点缺失导致十字线联动报错。
+    // 保留主图日期对齐；量化因子缺失用 whitespace，不把尚未计算伪装成零。
     if (currentInterval === "1day" && Array.isArray(barsCache) && barsCache.length > 0) {
         const valueByDay = new Map();
         for (const item of (Array.isArray(points) ? points : [])) {
             const ts = Number(item && item.time);
-            const rawValue = Number(item && item.value);
+            const rawValue = item && item.value != null ? Number(item.value) : NaN;
             if (!Number.isFinite(ts) || !Number.isFinite(rawValue)) {
                 continue;
             }
@@ -2887,14 +2889,15 @@ function buildSignalSeriesData(points) {
             const key = chartTime && typeof chartTime === "object"
                 ? `${chartTime.year}-${chartTime.month}-${chartTime.day}`
                 : String(chartTime);
-            byDay.set(key, { time: chartTime, value });
+            byDay.set(key, PAGE_VIEW === "quant" && !valueByDay.has(dayTs)
+                ? { time: chartTime } : { time: chartTime, value });
         }
         return Array.from(byDay.values());
     }
 
     const byTime = new Map();
     for (const item of (Array.isArray(points) ? points : [])) {
-        const rawValue = Number(item && item.value);
+        const rawValue = item && item.value != null ? Number(item.value) : NaN;
         if (!Number.isFinite(rawValue)) {
             continue;
         }
@@ -3021,11 +3024,11 @@ function getSignalValueByTime(timeValue) {
         : getPrimaryQuantSignalPoints();
     for (const item of points) {
         if (alignToCurrentInterval(Number(item.time)) === target) {
-            return Number(item.value);
+            return item.value == null ? NaN : Number(item.value);
         }
     }
     // 与副图渲染逻辑一致：主图存在该时间点但因子缺失时按 0 显示，保证副图十字线可见。
-    if (currentInterval === "1day") {
+    if (currentInterval === "1day" && PAGE_VIEW !== "quant") {
         for (const bar of barsCache) {
             if (alignToCurrentInterval(Number(bar.time)) === target) {
                 return 0;
@@ -4354,12 +4357,24 @@ async function fetchFactorNames() {
         const message = body && body.error && body.error.message ? body.error.message : "因子列表获取失败";
         throw new Error(message);
     }
+    // 普通显示名和核心因子标题分别来自目录的两个字段，按同一因子键同步。
+    const displayName = "H抄底总分";
+    const factorLabels = { ...body.factor_labels, hong_bottom_fishing_score: displayName, "洪抄底总分": displayName };
+    function coreLabels(entry) {
+        const labels = Array.isArray(entry.core_factor_labels) ? [...entry.core_factor_labels] : [];
+        if (Array.isArray(entry.core_factors)) {
+            entry.core_factors.forEach((id, index) => {
+                if (id === "hong_bottom_fishing_score" || id === "洪抄底总分") labels[index] = displayName;
+            });
+        }
+        return labels;
+    }
     return {
         factors: Array.isArray(body.factors) ? body.factors : [],
-        groups: Array.isArray(body.groups) ? body.groups : [],
+        groups: Array.isArray(body.groups) ? body.groups.map(group => ({ ...group, core_factor_labels: coreLabels(group) })) : [],
         core_factors: Array.isArray(body.core_factors) ? body.core_factors : [],
-        core_factor_labels: Array.isArray(body.core_factor_labels) ? body.core_factor_labels : [],
-        factor_labels: body && body.factor_labels && typeof body.factor_labels === "object" ? body.factor_labels : {}
+        core_factor_labels: coreLabels(body),
+        factor_labels: factorLabels
     };
 }
 
@@ -4380,7 +4395,8 @@ async function fetchFactorSignals(code, factor, fromTs, toTs, lastSeenSignalTime
     const body = await resp.json();
     if (!resp.ok) {
         if (isNoDataErrorResponse(resp.status, body)) {
-            return { signals: [], meta: { has_new_data: false, row_count: 0, no_factor: true } };
+            // 某日期尚未发布数据并不代表因子不存在，下一轮仍需重试。
+            return { signals: [], meta: { has_new_data: false, row_count: 0, no_data: true } };
         }
         const message = body && body.error && body.error.message ? body.error.message : "因子数据获取失败";
         throw new Error(message);
@@ -4554,7 +4570,11 @@ async function hydrateWatchlistFromServer() {
         if (!watchlistCodes.length) {
             watchlistCodes = ["301469.SZ"];
         }
-        const selectedRaw = String(remoteState.selected || "").trim().toUpperCase();
+        // 显式股票跳转优先；异步自选股恢复不能覆盖当前股票（含等待期间的手动切换）。
+        const selectedRaw = String(PAGE_BOOT.code ? currentCode : (remoteState.selected || "")).trim().toUpperCase();
+        if (PAGE_BOOT.code && selectedRaw && !watchlistCodes.includes(selectedRaw)) {
+            watchlistCodes.unshift(selectedRaw);
+        }
         selectedWatchCode = watchlistCodes.includes(selectedRaw)
             ? selectedRaw
             : (watchlistCodes[0] || "");
@@ -5946,12 +5966,37 @@ function startAutoRefresh() {
     }
     countdownValue = AUTO_REFRESH_SECONDS;
 
+    let lastOffSessionFactorRefreshMs = 0;
+    let offSessionFactorRefreshPending = false;
     refreshTimer = setInterval(async () => {
         if (document.visibilityState !== "visible") {
             return;
         }
+        if (PAGE_VIEW === "quant" && currentInterval === "1day" && !isSwitchingCode && !isRequesting
+            && await refreshQuantCalendarDay()) {
+            return;
+        }
         if (!isMarketSessionOpen()) {
             countdownValue = AUTO_REFRESH_SECONDS;
+            // 日更通常在收盘后完成；只轻量检查因子，不重复拉取行情和回测数据。
+            if (PAGE_VIEW === "quant" && currentInterval === "1day"
+                && !isSwitchingCode && !isRequesting && !offSessionFactorRefreshPending
+                && Date.now() - lastOffSessionFactorRefreshMs >= 30000) {
+                lastOffSessionFactorRefreshMs = Date.now();
+                offSessionFactorRefreshPending = true;
+                try {
+                    await refreshSlotBoundSignalData(false);
+                    if (activeFactorNames.length) {
+                        await refreshSignalData(false);
+                    }
+                    scheduleFactorSnapshotForRightPanel(
+                        Number.isFinite(currentFactorSnapshotTime) ? currentFactorSnapshotTime : lastBarTime, true);
+                } catch (err) {
+                    logUiHint(`因子更新检查失败：${err.message || err}`);
+                } finally {
+                    offSessionFactorRefreshPending = false;
+                }
+            }
             return;
         }
         if (isSwitchingCode || isRequesting) {
@@ -6257,15 +6302,6 @@ window.ChartBoardBoot = async function ChartBoardBoot() {
     });
     installRightPanelModelOverlayHandlers();
 
-    if (PAGE_BOOT.code) {
-        currentCode = PAGE_BOOT.code;
-        codeInput.value = PAGE_BOOT.code;
-        selectedWatchCode = PAGE_BOOT.code;
-        if (!watchlistCodes.includes(PAGE_BOOT.code)) {
-            watchlistCodes.unshift(PAGE_BOOT.code);
-        }
-    }
-
     if (PAGE_BOOT.allowYkrsCurve) {
         currentInterval = "1day";
         intervalSelect.value = "1day";
@@ -6277,6 +6313,16 @@ window.ChartBoardBoot = async function ChartBoardBoot() {
     } else {
         // 最后浏览视图优先级高于 watchlist 选中项。
         restoreViewState();
+    }
+
+    // 恢复周期、复权等偏好后，再应用链接指定的股票，避免被上次浏览记录覆盖。
+    if (PAGE_BOOT.code) {
+        currentCode = PAGE_BOOT.code;
+        codeInput.value = PAGE_BOOT.code;
+        selectedWatchCode = PAGE_BOOT.code;
+        if (!watchlistCodes.includes(PAGE_BOOT.code)) {
+            watchlistCodes.unshift(PAGE_BOOT.code);
+        }
     }
 
     updateAdjustModeControlVisibility();

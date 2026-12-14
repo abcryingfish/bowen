@@ -81,6 +81,7 @@ def load_saved_factor_frame(
     factor_key: str,
     start_date: str | pd.Timestamp,
     end_date: str | pd.Timestamp,
+    target_codes: set[str] | list[str] | None = None,
 ) -> pd.DataFrame:
     """读取因子月分区，按文件顺序让最新 part 覆盖同键旧值。"""
     start_dt, end_dt = _normalize_range(start_date, end_date)
@@ -120,6 +121,9 @@ def load_saved_factor_frame(
     )
     long_frame["value"] = pd.to_numeric(long_frame["value"], errors="coerce")
     long_frame = long_frame[long_frame["time"].between(start_dt, end_dt)]
+    if target_codes is not None:
+        allowed_codes = {str(code).strip().upper() for code in target_codes}
+        long_frame = long_frame[long_frame["htsc_code"].isin(allowed_codes)]
     long_frame = long_frame.sort_values("_file_order").drop_duplicates(
         ["time", "htsc_code"], keep="last"
     )
@@ -137,6 +141,7 @@ def load_stock_valid_bar(
     base_dir: str | Path,
     start_date: str | pd.Timestamp,
     end_date: str | pd.Timestamp,
+    target_codes: set[str] | list[str] | None = None,
 ) -> pd.DataFrame:
     """从股票日线库读取真实行情掩码，并以其代码列定义股票范围。"""
     start_dt, end_dt = _normalize_range(start_date, end_date)
@@ -171,6 +176,9 @@ def load_stock_valid_bar(
     )
     long_frame["close"] = pd.to_numeric(long_frame["close"], errors="coerce")
     long_frame = long_frame[long_frame["time"].between(start_dt, end_dt)]
+    if target_codes is not None:
+        allowed_codes = {str(code).strip().upper() for code in target_codes}
+        long_frame = long_frame[long_frame["htsc_code"].isin(allowed_codes)]
     long_frame = long_frame.drop_duplicates(["time", "htsc_code"], keep="last")
     wide = long_frame.pivot(
         index="time",
@@ -231,6 +239,7 @@ def build_stock_momentum_style_bundle(
     start_date: str | pd.Timestamp,
     end_date: str | pd.Timestamp,
     min_valid_count: int = DEFAULT_MIN_VALID_STOCKS,
+    target_codes: set[str] | list[str] | None = None,
 ) -> dict[str, object]:
     """从落盘原始因子与真实股票日线构造动量风格评分。"""
     momentum_12_1 = load_saved_factor_frame(
@@ -239,6 +248,7 @@ def build_stock_momentum_style_bundle(
         factor_key=INPUT_FACTOR_KEYS["momentum_12_1"],
         start_date=start_date,
         end_date=end_date,
+        target_codes=target_codes,
     )
     momentum_6_1 = load_saved_factor_frame(
         base_dir=signal_base_dir,
@@ -246,11 +256,13 @@ def build_stock_momentum_style_bundle(
         factor_key=INPUT_FACTOR_KEYS["momentum_6_1"],
         start_date=start_date,
         end_date=end_date,
+        target_codes=target_codes,
     )
     valid_bar = load_stock_valid_bar(
         base_dir=market_base_dir,
         start_date=start_date,
         end_date=end_date,
+        target_codes=target_codes,
     )
     stock_columns = valid_bar.columns
     return build_momentum_style_score_bundle(

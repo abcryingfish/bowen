@@ -745,6 +745,7 @@ def build_stock_fundamental_raw_factor_bundle(
     stock_codes: set[str] | list[str] | tuple[str, ...],
     source_globs: dict[str, str] | None = None,
     target_factor_keys: set[str] | list[str] | tuple[str, ...] | None = None,
+    factor_state_stores: dict | None = None,
 ) -> dict[str, object]:
     index = pd.DatetimeIndex(pd.to_datetime(C.index)).floor("D")
     market_codes = {_normalize_code(code) for code in C.columns}
@@ -861,13 +862,14 @@ def build_stock_fundamental_raw_factor_bundle(
     balance = quarterly_frames["Balance"]
     cashflow = quarterly_frames["CashFlow"]
     pershare = quarterly_frames["PershareIndex"]
-    event_frames = _point_in_time_quarter_factor_events(
-        income,
-        balance,
-        cashflow,
-        pershare,
-        factor_keys=quarterly_factor_keys,
-    )
+    if factor_state_stores is not None:
+        from 因子热缓存管理 import compute_financial_event_checkpoint
+        event_frames = compute_financial_event_checkpoint(_point_in_time_quarter_factor_events,
+            [income, balance, cashflow, pershare], quarterly_factor_keys, factor_state_stores,
+            target_date=history_end)
+    else:
+        event_frames = _point_in_time_quarter_factor_events(
+            income, balance, cashflow, pershare, factor_keys=quarterly_factor_keys)
     for key, events in event_frames.items():
         numerator = _events_to_daily(events, index, target_codes)
         if key in {

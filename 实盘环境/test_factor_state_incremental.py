@@ -138,7 +138,7 @@ def test_adjustment_empty_daily_preserves_code_type():
     assert result["htsc_code"].dtype == object
 
 
-def test_fill_adj_factor_skips_invalid_latest_factor():
+def test_fill_adj_factor_preserves_unknown_latest_factor():
     prep = load_prep()
     daily = pd.DataFrame({
         "htsc_code": ["000001.SZ"],
@@ -153,8 +153,11 @@ def test_fill_adj_factor_skips_invalid_latest_factor():
 
     result = prep.apply_backward_adjustment(daily, factors)
 
-    assert result.loc[0, "adj_factor"] == 2.5
-    assert result.loc[0, "adj_factor_date"] == pd.Timestamp("2026-07-15")
+    # D17: an existing invalid event must remain unknown, not fall back to an older multiplier.
+    assert np.isnan(result.loc[0, "adj_factor"])
+    assert np.isnan(result.loc[0, "close"])
+    assert result.loc[0, "raw_close"] == 12.0
+    assert result.loc[0, "adj_factor_date"] == pd.Timestamp("2026-07-16")
 
 
 def test_incremental_quote_converts_adjusted_prices_back_to_raw():
@@ -336,8 +339,8 @@ def test_missing_equity_keeps_raw_history_and_can_initialize_later():
     provider = prep.default_chip_provider_factory(states)
     outputs = provider(['301999.SZ'], [{'htsc_code':'301999.SZ','last_price':10.0}],
                        pd.Timestamp('2026-09-23 15:00').to_pydatetime())
-    assert outputs['301999.SZ']['chip_peak_score'] == 0
-    states = prep.prepare_states(states, daily, equity,target_date='2026-09-22')
+    assert outputs['301999.SZ'] == {}  # 缺输入应未知，不是零信号
+    states = prep.prepare_states(states, daily, equity,target_date='2026-09-22', full_history_inputs=True)
     assert states['301999.SZ'].chip.size > 0 and states['301999.SZ'].float_shares > 0
 
 
@@ -372,7 +375,7 @@ def test_existing_source_zero_prices_are_preserved_without_invention():
     provider = prep.default_chip_provider_factory(states)
     outputs = provider([old.htsc_code], [{'htsc_code':old.htsc_code,'last_price':0.0,'high':0.0,'low':0.0}],
                        pd.Timestamp('2026-07-09 15:00').to_pydatetime())
-    assert outputs[old.htsc_code]['chip_peak_score'] == 0
+    assert outputs[old.htsc_code] == {}  # 非法价格不能作为有效零信号
 
 
 def test_tail_signal_optimization_matches_daily_replay():

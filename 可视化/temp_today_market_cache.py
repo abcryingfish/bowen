@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import sqlite3
 from datetime import datetime, timezone
@@ -546,13 +547,21 @@ def query_today_daily_bar(
     day_start = _day_start_epoch(str(row["ts"])[:10])
     if day_start < int(from_ts) or day_start > int(to_ts):
         return []
+    # 集合竞价/盘前可以有最新价，但日内 OHLC 尚为 0；这不是有效日 K。
+    # 原始报价继续保留，仅在图表读取边界过滤，不用昨收补造开高低价。
+    prices = [_safe_float(row[key]) for key in ("open", "high", "low", "last_price")]
+    if any(value is None or not math.isfinite(value) or value <= 0 for value in prices):
+        return []
+    open_price, high_price, low_price, close_price = prices
+    if high_price < max(open_price, close_price) or low_price > min(open_price, close_price):
+        return []
     return [
         {
             "time": int(day_start),
-            "open": float(row["open"]) if row["open"] is not None else 0.0,
-            "high": float(row["high"]) if row["high"] is not None else 0.0,
-            "low": float(row["low"]) if row["low"] is not None else 0.0,
-            "close": float(row["last_price"]) if row["last_price"] is not None else 0.0,
+            "open": open_price,
+            "high": high_price,
+            "low": low_price,
+            "close": close_price,
             "volume": float(row["pvolume"] if row["pvolume"] is not None else row["volume"])
             if row["pvolume"] is not None or row["volume"] is not None
             else 0.0,

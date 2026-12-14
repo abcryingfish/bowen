@@ -1,0 +1,11 @@
+{
+  "fallback_metric": "PB",
+  "valuation_mode": "ratio",
+  "valuation_ratio": 1.0,
+  "absolute_thresholds": {"PE_TTM": 30, "PB": 3, "PS_TTM": 3},
+  "debt_limit": 0.8,
+  "debt_overrides": {"银行": null},
+  "growth_denominator": "positive",
+  "zero_industry_profit": "fallback",
+  "industry_overrides": {}
+}

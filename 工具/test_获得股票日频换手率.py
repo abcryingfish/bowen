@@ -181,3 +181,56 @@ def test_rebuild_can_replace_existing_partition_instead_of_preserving_old_rows(
 
     result = pl.read_parquet(merged)
     assert result["htsc_code"].to_list() == ["NEW.SZ"]
+
+
+def test_conflicting_latest_free_float_is_used_only_from_future_policy_day(capsys) -> None:
+    daily = _daily_frame(["2026-11-25", "2026-11-26", "2026-11-27"])
+    capital = pd.DataFrame({
+        "htsc_code": ["000001.SZ", "000001.SZ"],
+        "report_date": pd.to_datetime(["2026-11-25", "2026-11-26"]),
+        "announce_date": pd.to_datetime(["2026-11-25", "2026-11-26"]),
+        "total_capital": [100.0, 100.0],
+        "circulating_capital": [80.0, 80.0],
+        "freeFloatCapital": [60.0, 90.0],
+    })
+    result = module.calculate_turnover_frame(daily, capital)
+    assert result["freeFloatCapital"].tolist() == [60.0, 60.0, 90.0]
+    assert result["free_float_market_val"].tolist() == [600.0, 600.0, 900.0]
+    assert result["turnover_rate"].tolist() == [1250.0] * 3
+    assert result["floating_market_val"].tolist() == [800.0] * 3
+    assert result["total_market_val"].tolist() == [1000.0] * 3
+    assert "_source_freeFloatCapital" not in result.columns
+    log = capsys.readouterr().out
+    assert "time=2026-11-27" in log and "time=2026-11-26" not in log
+    assert "policy=use_latest_source_future_only" in log
+
+
+def test_future_source_policy_does_not_import_unannounced_capital_or_fill_old_null() -> None:
+    daily = _daily_frame(["2026-11-26", "2026-11-27", "2026-11-30"])
+    capital = pd.DataFrame({
+        "htsc_code": ["000001.SZ", "000001.SZ"],
+        "report_date": pd.to_datetime(["2026-11-26", "2026-11-27"]),
+        "announce_date": pd.to_datetime(["2026-11-26", "2026-11-30"]),
+        "total_capital": [100.0, 100.0],
+        "circulating_capital": [80.0, 80.0],
+        "freeFloatCapital": [90.0, 95.0],
+    })
+    result = module.calculate_turnover_frame(daily, capital)
+    assert pd.isna(result.loc[0, "freeFloatCapital"])
+    assert result.loc[1, "freeFloatCapital"] == 90.0
+    assert result.loc[2, "freeFloatCapital"] == 95.0
+
+
+def test_source_policy_keeps_missing_nonpositive_and_nonfinite_values_unknown() -> None:
+    for value in [float("nan"), 0.0, -1.0, float("inf")]:
+        capital = pd.DataFrame({
+            "htsc_code": ["000001.SZ"],
+            "report_date": pd.to_datetime(["2026-11-27"]),
+            "announce_date": pd.to_datetime(["2026-11-27"]),
+            "total_capital": [100.0],
+            "circulating_capital": [80.0],
+            "freeFloatCapital": [value],
+        })
+        result = module.calculate_turnover_frame(_daily_frame(["2026-11-27"]), capital)
+        assert pd.isna(result.loc[0, "freeFloatCapital"])
+        assert pd.isna(result.loc[0, "free_float_market_val"])

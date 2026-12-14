@@ -10,6 +10,8 @@ import pandas as pd
 
 BUNDLE_ID = "stock_dividend_raw"
 SOURCE_HISTORY_START = "2010-01-01"
+# D22：旧因子冻结；新股息率使用原始每股现金分红和同日未复权收盘价。
+RAW_DIVIDEND_YIELD_START = pd.Timestamp("2026-05-01")
 DIVIDEND_SOURCE_GLOB = (
     r"D:\database\stock_adj_daily_raw\year=*\month=*\merged.parquet"
 )
@@ -119,7 +121,11 @@ def _calculate_code_factors(
     events: pd.DataFrame,
     index: pd.DatetimeIndex,
     close: pd.Series,
+    unadjusted_close: pd.Series | None = None,
 ) -> dict[str, np.ndarray]:
+    raw_yield_dates = index >= RAW_DIVIDEND_YIELD_START
+    if raw_yield_dates.any() and unadjusted_close is None:
+        raise ValueError("2026-04-30之后的股息率必须显式提供同日未复权收盘价")
     result = {
         key: np.full(len(index), np.nan, dtype=float)
         for key in FACTOR_NAME_MAP.values()
@@ -133,6 +139,10 @@ def _calculate_code_factors(
             "cash_dividend_cut_count_5y",
         ):
             result[key].fill(0.0)
+        if raw_yield_dates.any():
+            prices = pd.to_numeric(unadjusted_close, errors="coerce").to_numpy(float)
+            valid = raw_yield_dates & np.isfinite(prices) & (prices > 0)
+            result["realized_dividend_yield_ttm"][valid] = 0.0
         return result
 
     work = events.sort_values("effective_date").reset_index(drop=True).copy()
@@ -159,9 +169,15 @@ def _calculate_code_factors(
         ttm_mask = (dates > ttm_start) & (dates <= research_date) & valid_interest
         ttm_value = float(cash_base[ttm_mask].sum() / current_factor)
         result["cash_dividend_per_share_ttm_adjusted"][pos] = ttm_value
-        price = pd.to_numeric(close.iloc[pos], errors="coerce")
+        # 其他六个红利字段继续沿用各自定义；不把本字段的新口径扩散到它们。
+        if raw_yield_dates[pos]:
+            yield_numerator = float(interest[ttm_mask].sum())
+            price = pd.to_numeric(unadjusted_close.iloc[pos], errors="coerce")
+        else:
+            yield_numerator = ttm_value
+            price = pd.to_numeric(close.iloc[pos], errors="coerce")
         if np.isfinite(price) and price > 0:
-            result["realized_dividend_yield_ttm"][pos] = ttm_value / price * 100.0
+            result["realized_dividend_yield_ttm"][pos] = yield_numerator / price * 100.0
 
         three_year_start = research_date - pd.DateOffset(years=3)
         count_mask = (
@@ -213,7 +229,9 @@ def build_stock_dividend_raw_factor_bundle(
     *,
     stock_codes: set[str] | list[str] | tuple[str, ...],
     source_glob: str = DIVIDEND_SOURCE_GLOB,
+    unadjusted_close: pd.DataFrame | None = None,
 ) -> dict[str, object]:
+    """2026-05-01起股息率用原始现金分红/未复权价，C保留旧口径兼容。"""
     index = pd.DatetimeIndex(pd.to_datetime(C.index)).floor("D")
     market_codes = {_normalize_code(code) for code in C.columns}
     target_codes = sorted(
@@ -228,10 +246,22 @@ def build_stock_dividend_raw_factor_bundle(
             "factor_name_map": dict(FACTOR_NAME_MAP),
         }
 
+    if (index >= RAW_DIVIDEND_YIELD_START).any() and unadjusted_close is None:
+        raise ValueError("2026-04-30之后的股息率必须显式提供同日未复权收盘价")
+    raw_prices = None
+    if unadjusted_close is not None:
+        raw_prices = unadjusted_close.copy(deep=False)
+        raw_prices.index = pd.DatetimeIndex(pd.to_datetime(raw_prices.index)).floor("D")
+        raw_prices = raw_prices.reindex(index=index, columns=target_codes)
     events = _read_events(source_glob, target_codes, index.max())
     for code in target_codes:
         code_events = events[events["htsc_code"] == code]
-        code_values = _calculate_code_factors(code_events, index, C[code].reindex(index))
+        code_values = _calculate_code_factors(
+            code_events,
+            index,
+            C[code].reindex(index),
+            unadjusted_close=raw_prices[code] if raw_prices is not None else None,
+        )
         for factor_key, values in code_values.items():
             factors[factor_key][code] = values
     return {
