@@ -43,13 +43,14 @@ schedule>=1.2,<2
 psutil>=7.2,<8
 neo4j>=6.2,<7
 
-# Tests
-pytest>=9,<10
+# pytest 9.2.0 fails at session startup on Windows CPython 3.10.0.
+pytest==9.0.3
 
 # Sector reinforcement-learning research (existing PyTorch runtime required)
 stable-baselines3>=2.9,<3
 sb3-contrib>=2.9,<3
-gymnasium>=1.3,<2
+# Gymnasium 1.4.0 fails to import on CPython 3.10.0.
+gymnasium==1.3.0
 
 # Vendor / Windows-only packages used by local scripts:
 # - xtquant / xttrader: install from QMT/XtQuant client environment, not public PyPI.
